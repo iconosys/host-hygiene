@@ -188,3 +188,34 @@ def test_given_an_item_queued_while_a_drain_holds_the_lock_then_the_next_schedul
     ]
     assert _pending(setup) == []
     assert not late_root.exists()
+
+
+def test_given_a_fresh_scheduled_pass_when_it_is_skipped_then_it_still_drains_the_queue(
+    setup, children, capsys
+):
+    _write(setup, long=HOUR)
+    text = setup.file.read_text().replace(
+        "every_seconds = 86400\n", "every_seconds = 86400\nstart_when_fresh = false\n"
+    )
+    setup.file.write_text(text)
+    argv = ("run", "--pass", "daily", "--scheduled", "--config", str(setup.file))
+    first_code, first = cli_json(capsys, *argv)
+    root, process = _dead_root(setup, children, setup.root)
+    with single_flight(setup.state / "events" / "worker.lock") as held:
+        assert held
+        _event(setup, process.pid)
+    ready = _pending(setup)[0]["ready"]
+    assert ready <= time.time() + SHORT
+    while time.time() <= ready:
+        time.sleep(0.05)
+
+    code, value = cli_json(capsys, *argv)
+
+    assert (first_code, first["outcome"]) == (0, "completed")
+    assert (code, value["outcome"]) == (0, "skipped-fresh")
+    assert value["events"]["status"] == "drained"
+    assert value["events"]["passes"] == [
+        {"pass": "fast", "outcome": "completed", "trigger": "pytest-end"}
+    ]
+    assert not root.exists()
+    assert _pending(setup) == []
