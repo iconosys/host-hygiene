@@ -832,12 +832,8 @@ def _classes(
         start, after = 0, None
         if result.outcome != "failing":
             result.outcome, result.reason = "partial-deferred", f"yield-to-{yielded[0]}"
-    if ctx.dry_run:
-        skip = frozenset() if yielded is None else yielded[1]
-        sized = [
-            n for n in names[start:] if n not in skip and config.classes[n].kind in PURGE_KINDS
-        ]
-        ctx.size_walks = len(sized) + bool(_purge_roots(config, pass_name, True, skip))
+    skip = frozenset() if yielded is None else yielded[1]
+    purged = bool(ctx.dry_run and _purge_roots(config, pass_name, True, skip))
     for index in range(start, len(names)):
         name = names[index]
         if ctx.expired():
@@ -847,6 +843,10 @@ def _classes(
         if yielded is not None and name in yielded[1]:
             result.classes.append({"class": name, "status": "skipped-busy"})
             continue
+        if ctx.dry_run:
+            ahead = [n for n in names[index:] if n not in skip]
+            sized = sum(config.classes[n].kind in PURGE_KINDS for n in ahead)
+            ctx.size_walks = sized + purged
         report, resume = _run_class(name, ctx, after if index == start else None)
         result.classes.append(report.as_json())
         if report.status == "failing":
