@@ -384,8 +384,8 @@ def test_given_an_install_event_that_names_no_owner_then_it_gets_the_budget_alon
 
 
 def test_given_a_named_owner_event_then_its_wait_is_added_to_the_budget(setup, children, capsys):
-    budget = 1.0 * TIME_SCALE
-    grace = 3 * budget
+    budget = 5.0 * TIME_SCALE
+    grace = budget
     _budget_split_config(setup, grace=grace, budget=budget)
     root, process = _pytest_root(setup, children)
     children.stop(process)
