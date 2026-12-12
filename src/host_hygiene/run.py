@@ -377,7 +377,9 @@ class OverLimitMemory:
         stage = record.get("stage")
         if not isinstance(stage, str) or record.get("limit") != self.limits().get(stage):
             return None
-        return refused(stage, OVER_LIMIT)
+        return dataclasses.replace(
+            refused(stage, OVER_LIMIT), detail=_proof.over_limit_detail(stage, record["limit"])
+        )
 
     def note(self, path: str, key: list[int] | None, proof: ProofResult) -> None:
         limit = self.limits().get(proof.stage)
@@ -411,7 +413,7 @@ def _bound_proof(
         return None, remembered
     candidate = bind(found, limit=ctx.config.package.manifest_limit, deadline=ctx.deadline)
     if isinstance(candidate, Unbound):
-        proof = refused("manifest", candidate.reason)
+        proof = dataclasses.replace(refused("manifest", candidate.reason), detail=candidate.detail)
         if memory is not None and not ctx.expired():
             memory.note(path, key, proof)
         return None, proof
@@ -661,9 +663,14 @@ def _run_class(name: str, ctx: RunContext, after: str | None) -> tuple[ClassRepo
             _process_class(engine, ctx, report, apply)
         elif isinstance(engine, AgeResidueClass):
             resume = _age_class(engine, ctx, report, apply, after, memory)
+            if ctx.dry_run:
+                report.note_excluded(engine.excluded(ctx))
+                report.size_details(ctx.size_walk_deadline())
         elif isinstance(engine, OwnerRootClass):
             resume = _path_class(engine, ctx, report, apply, after, memory)
             report.nested_scan = engine.nested_scan
+            if ctx.dry_run:
+                report.size_details(ctx.size_walk_deadline())
     except OSError as error:
         report.status = "failing"
         report.reason = f"{type(error).__name__}-{error.errno}"
@@ -827,6 +834,8 @@ def _purge_quarantine(
             chosen = sorted(path for path, applies in roots.items() if applies is apply)
             if chosen:
                 _path_class(QuarantinePurge(chosen, owners), ctx, report, apply, None)
+        if ctx.dry_run:
+            report.size_details(ctx.size_walk_deadline())
     except OSError as error:
         report.status = "failing"
         report.reason = f"{type(error).__name__}-{error.errno}"

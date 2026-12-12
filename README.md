@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.10"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.11"
 ```
 
 ## Releasing
@@ -57,6 +57,38 @@ percent (`trim_pct`), a 20 GiB budget and a 2 hour trim floor on `tmp-residue`, 
 
 Without `--config`, the config is read from `HOST_HYGIENE_CONFIG`, else from the platform's
 user config directory (`host-hygiene.toml` under `platformdirs.user_config_dir`).
+
+### Dry-run detail rows
+
+Each class report lists up to 25 `details` rows, one per path it planned or kept: `target`,
+`action`, `verdict`, `stage`, `reason`, an optional `detail`, and `inodes` and `bytes_freed`,
+which count what a real removal freed and so read 0 in a plan. Since 0.2.11 a dry run adds:
+
+- `size_bytes` and `size_partial` on every row of an `owner-root`, `age-residue` or
+  `quarantine-purge` class: the allocated bytes of the entry's tree, walked the way a class
+  budget walks (one device, no links). All the rows of one pass share a walk of
+  `[package] dry_run_size_seconds` (default 30), inside the pass deadline. A walk that time
+  stops, or that meets a directory it cannot list or an entry it cannot read, sets
+  `size_partial` and `size_bytes` is what it counted so far. A run without `--dry-run`
+  measures nothing extra and its rows carry neither field.
+- A row for each entry an `age-residue` class's `match` selects and its `exclude` keeps,
+  with `action = "kept"`, `stage = "config"`, `reason = "excluded"` and a `detail` naming
+  the pattern, the class and the config line, for example
+  `exclude = "cache-*" in [[class]] tmp-residue (/home/user/host-hygiene.toml:42)`. The line
+  is the one in that class's `exclude` list that holds the quoted pattern (a profile
+  overlay's table of the same name counts too), else the first line that holds it. These
+  rows are not counted under `refused`. They come after the class's own rows, up to 25 of
+  them, besides the class's own 25. The scan for them is skipped once the pass deadline
+  has passed.
+
+On every run (since 0.2.11), a `manifest` keep and a `flock/over-limit` keep name what
+stopped the proof in `detail`: `more than manifest_limit = N entries`, `more than N files,
+the flock probe's file limit`, or, for `manifest/unknown`, the call (`lstat`, `scandir`, or
+`identity` for the Windows handle read), the errno name and the path that failed, such as
+`scandir EACCES: /tmp/run-1/sub/locked`, or `stopped at the pass deadline`. A tree that
+holds a directory with mode 000 (a test that leaves one behind, say) reads that way. A
+remembered over-limit keep carries the same `detail`. The `stage` and `reason` tokens, and
+so the `refused` counts, are unchanged.
 
 ## Commands
 
@@ -100,6 +132,7 @@ quarantine_grace_seconds = 86400  # quarantine leftovers older than this are pur
 residency_unreadable_allow = []  # declared trusts for unreadable processes, see below
 over_budget_notify = []     # argv sent the pass's over-budget live roots as JSON on stdin
 unit_timeout_margin_seconds = 60  # a native unit stops a pass at time_budget_seconds + this
+dry_run_size_seconds = 30   # walk time per dry run for sizing its detail rows; > 0
 
 [[volume]]                  # a filesystem to measure for pressure
 name = "tmp"
@@ -612,7 +645,8 @@ or through `Start-Process` on Windows.
   effective user on the candidate's device, opened without following a symlink; a regular
   file, a symlink and anything outside the candidate keep their modes, and a dry run changes
   none. A tree with a directory the user cannot read or search fails the manifest scan and is
-  kept as `manifest/unknown`, before any proof and with no mode changed. A removal that still
+  kept as `manifest/unknown`, before any proof and with no mode changed; its `detail` names the
+  directory (since 0.2.11). A removal that still
   fails leaves the candidate in quarantine for the next pass to retry.
 - A `delete_veto` command is asked about the proved candidates in batches of at most
   `veto_batch` paths (default 200), one path per stdin line, each call given

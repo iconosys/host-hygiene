@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import itertools
 import json
 import math
 import os
@@ -19,7 +20,7 @@ from typing import Any
 import psutil
 
 from host_hygiene import measure, owner, policy, process, proof, state
-from host_hygiene.config import ClassConfig, Config
+from host_hygiene.config import ClassConfig, Config, source_line
 from host_hygiene.delete import QUARANTINE_DIR, allocated_bytes
 from host_hygiene.proof import (
     PROVED,
@@ -141,9 +142,19 @@ class RunContext:
     unreadable: dict[int, Unreadable] = field(default_factory=dict)
     event_bound: bool = False
     budget_deadline: float | None = None
+    size_deadline: float | None = None
 
     def expired(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def size_walk_deadline(self) -> float:
+        """The end of the dry run's size walks: ``dry_run_size_seconds`` from the first one,
+        shared by every class of the pass, and never past the pass deadline."""
+        if self.size_deadline is None:
+            self.size_deadline = time.monotonic() + self.config.package.dry_run_size_seconds
+        if self.deadline is None:
+            return self.size_deadline
+        return min(self.size_deadline, self.deadline)
 
     def command_deadline(self) -> float | None:
         """The cap on a subprocess: the event deadline for an event-bound pass, else the
@@ -247,6 +258,18 @@ class ClassReport:
                 self.reason = f"{outcome.proof.stage}/{outcome.proof.reason}"
         if len(self.details) < DETAIL_LIMIT or outcome.moved_to is not None:
             self.details.append(outcome.as_json())
+
+    def note_excluded(self, outcomes: Iterable[Outcome]) -> None:
+        """List up to DETAIL_LIMIT excluded entries after the class's own rows, uncounted."""
+        for outcome in itertools.islice(outcomes, DETAIL_LIMIT):
+            self.details.append(outcome.as_json())
+
+    def size_details(self, deadline: float) -> None:
+        """Give each listed path its allocated bytes, walked until *deadline*."""
+        for row in self.details:
+            size = tree_size(Path(row["target"]), deadline)
+            row["size_bytes"] = size.bytes
+            row["size_partial"] = size.partial
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -642,7 +665,10 @@ def _residency_and_flock(
         if state == "held":
             return refused("flock", "held")
         if state == proof.OVER_LIMIT:
-            return refused("flock", proof.OVER_LIMIT)
+            return dataclasses.replace(
+                refused("flock", proof.OVER_LIMIT),
+                detail=proof.over_limit_detail("flock", proof.FLOCK_FILE_LIMIT),
+            )
         if state == "unknown":
             return refused("flock", "unknown")
     return None
@@ -965,6 +991,27 @@ class AgeResidueClass:
             for entry in _entries(root):
                 if self._selected(entry.name) and not _is_owner_root(entry):
                     yield Candidate(Path(entry.path), root, self.name)
+
+    def excluded(self, ctx: RunContext) -> Iterable[Outcome]:
+        """Each entry ``match`` selects and ``exclude`` keeps, kept as ``config/excluded`` with
+        the pattern and the config line that names it."""
+        if self._match is None or self._keep is None or ctx.expired():
+            return
+        source = ctx.config.source
+        for root in _root_paths(self.klass, ctx.config):
+            for entry in sorted(_entries(root, ctx.deadline), key=lambda item: item.name):
+                if self._match.match(entry.name) is None or _is_owner_root(entry):
+                    continue
+                pattern = next(
+                    (p for p in self.klass.exclude if fnmatch.fnmatchcase(entry.name, p)), None
+                )
+                if pattern is None:
+                    continue
+                line = source_line(source, self.name, "exclude", pattern)
+                where = "" if source is None else f" ({source}{'' if line is None else f':{line}'})"
+                detail = f'exclude = "{pattern}" in [[class]] {self.name}{where}'
+                kept = dataclasses.replace(refused("config", "excluded"), detail=detail)
+                yield Outcome(entry.path, kept, "kept")
 
     def prove(
         self,

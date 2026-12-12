@@ -1,0 +1,116 @@
+{
+  "classes": [
+    {
+      "bytes_freed": 0,
+      "class": "test-residue",
+      "command": null,
+      "deferred": 0,
+      "details": [
+        {
+          "action": "kept",
+          "bytes_freed": 0,
+          "detail": "scandir EACCES: /tmp/hh-dry-run/root/run-locked/pytest/store/quarantine/0",
+          "inodes": 0,
+          "reason": "unknown",
+          "size_bytes": 151552,
+          "size_partial": true,
+          "stage": "manifest",
+          "target": "/tmp/hh-dry-run/root/run-locked",
+          "verdict": "refused"
+        },
+        {
+          "action": "kept",
+          "bytes_freed": 0,
+          "detail": "more than manifest_limit = 200 entries",
+          "inodes": 0,
+          "reason": "over-limit",
+          "size_bytes": 8192,
+          "size_partial": false,
+          "stage": "manifest",
+          "target": "/tmp/hh-dry-run/root/run-many",
+          "verdict": "refused"
+        },
+        {
+          "action": "kept",
+          "bytes_freed": 0,
+          "inodes": 0,
+          "reason": "too-young",
+          "size_bytes": 77824,
+          "size_partial": false,
+          "stage": "age",
+          "target": "/tmp/hh-dry-run/root/run-young",
+          "verdict": "refused"
+        },
+        {
+          "action": "planned",
+          "bytes_freed": 0,
+          "inodes": 0,
+          "reason": "all-checks-held",
+          "size_bytes": 1060864,
+          "size_partial": false,
+          "stage": "proof",
+          "target": "/tmp/hh-dry-run/root/run-old",
+          "verdict": "proved"
+        },
+        {
+          "action": "kept",
+          "bytes_freed": 0,
+          "detail": "exclude = \"xdg-state*\" in [[class]] test-residue (host-hygiene.toml:16)",
+          "inodes": 0,
+          "reason": "excluded",
+          "size_bytes": 40960,
+          "size_partial": false,
+          "stage": "config",
+          "target": "/tmp/hh-dry-run/root/xdg-state-1000",
+          "verdict": "refused"
+        }
+      ],
+      "kind": "age-residue",
+      "plan": [
+        "/tmp/hh-dry-run/root/run-old"
+      ],
+      "reason": "",
+      "reclaimed": 0,
+      "refused": {
+        "age/too-young": 1,
+        "manifest/over-limit": 1,
+        "manifest/unknown": 1
+      },
+      "status": "completed",
+      "would_remove": 1
+    },
+    {
+      "bytes_freed": 0,
+      "class": "quarantine-purge",
+      "command": null,
+      "deferred": 0,
+      "details": [],
+      "kind": "quarantine",
+      "plan": [],
+      "reason": "",
+      "reclaimed": 0,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    }
+  ],
+  "dry_run": true,
+  "ended": 1797107737.1164048,
+  "event_deadline": false,
+  "memory": null,
+  "outcome": "completed",
+  "over_budget_notice": null,
+  "pass": "fast",
+  "pressure": false,
+  "reason": "",
+  "residency_unknown": null,
+  "started": 1797107736.786975,
+  "trigger": "manual",
+  "visibility": {
+    "blind": 0,
+    "readable": 210,
+    "reason": "",
+    "state": "visible"
+  },
+  "volumes": []
+}
