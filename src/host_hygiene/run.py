@@ -262,11 +262,14 @@ def _path_class(
         if proof.proved:
             proved.append(candidate)
             continue
-        if isinstance(engine, OwnerRootClass) and engine.chunkable(found, proof, ctx):
-            if memory is not None:
-                memory.forget(str(found.path))
-            chunked.append(found)
-            continue
+        if isinstance(engine, OwnerRootClass):
+            refusal = engine.chunk_refusal(found, proof, ctx)
+            if refusal is None:
+                if memory is not None:
+                    memory.forget(str(found.path))
+                chunked.append(found)
+                continue
+            proof = refusal
         report.record(Outcome(str(found.path), proof, "kept"))
         done.add(str(found.path))
         if (

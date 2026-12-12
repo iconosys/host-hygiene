@@ -102,14 +102,15 @@ def test_given_a_record_from_another_pid_namespace_when_read_then_unknown_and_th
 
 
 @LINUX_ONLY
-def test_given_a_record_without_a_pid_namespace_then_it_is_kept_until_the_boot_id_differs(
-    setup, children
+def test_given_a_record_without_a_pid_namespace_then_it_is_kept_until_proved_dead_without_one(
+    setup, children, monkeypatch
 ):
     setup.write(OWNER_ROOT_PASS)
     root, owner_process = dead_owner_root(setup, children)
     _rewrite(root, pid_ns=None)
     children.stop(owner_process)
 
+    monkeypatch.setattr(owner, "INIT_PID_NS", "pid:[1]")
     assert owner.liveness(owner.read_record(root)) is owner.Liveness.UNKNOWN
     kept = run_pass(setup.load(), "fast")
     assert root.exists()

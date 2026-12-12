@@ -26,6 +26,7 @@ ROOT_PREFIX = "hh-"
 PROC_ROOT = Path("/proc")
 LABEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 STARTTIME_FIELD = 19
+INIT_PID_NS = "pid:[4026531836]"
 STATE_FIELD = 0
 RECORD_LIMIT = 4096
 UID_FIELD = "Uid:"
@@ -153,11 +154,104 @@ def start_token(pid: int) -> int | None:
     return found.start_token if found.state is Liveness.ALIVE else None
 
 
+def boot_time() -> float | None:
+    try:
+        text = (PROC_ROOT / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "btime":
+            try:
+                return float(parts[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _proc_hides_nothing() -> bool:
+    try:
+        text = (PROC_ROOT / "self" / "mountinfo").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    found = False
+    for line in text.splitlines():
+        head, sep, tail = line.partition(" - ")
+        fields, rest = head.split(), tail.split()
+        if not sep or len(fields) < 5 or len(rest) < 3 or fields[4] != str(PROC_ROOT):
+            continue
+        if rest[0] != "proc":
+            return False
+        options = rest[2].split(",") + fields[5].split(",")
+        for option in options:
+            key, _, value = option.partition("=")
+            if key == "hidepid" and value not in ("0", "off"):
+                return False
+            if key == "subset":
+                return False
+        found = True
+    return found
+
+
+def _raw_starttime(token: int) -> bool:
+    btime = boot_time()
+    try:
+        ticks = os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if btime is None or ticks <= 0 or isinstance(token, bool) or token < 0:
+        return False
+    return token <= (time.time() - btime + 1) * ticks
+
+
+def _no_process_holds(token: int) -> bool:
+    try:
+        names = os.listdir(PROC_ROOT)
+    except OSError:
+        return False
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            text = (PROC_ROOT / name / "stat").read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        try:
+            fields = text[text.rindex(")") + 2 :].split()
+            found = int(fields[STARTTIME_FIELD])
+        except (ValueError, IndexError):
+            return False
+        if found == token:
+            return False
+    return True
+
+
+def _legacy_liveness(record: OwnerRecord, current_boot: str | None) -> Liveness:
+    if record.boot_id is None:
+        btime = boot_time()
+        if btime is not None and record.created_at < btime:
+            return Liveness.DEAD
+        return Liveness.UNKNOWN
+    if current_boot is None or record.boot_id != current_boot:
+        return Liveness.UNKNOWN
+    if pid_namespace() != INIT_PID_NS or not _proc_hides_nothing():
+        return Liveness.UNKNOWN
+    if not _raw_starttime(record.start_token):
+        return Liveness.UNKNOWN
+    if probe(record.pid).reason != "no-such-process":
+        return Liveness.UNKNOWN
+    return Liveness.DEAD if _no_process_holds(record.start_token) else Liveness.UNKNOWN
+
+
 def liveness(record: OwnerRecord) -> Liveness:
     current_boot = boot_id()
     if record.boot_id and current_boot and record.boot_id != current_boot:
         return Liveness.DEAD
     if sys.platform.startswith("linux"):
+        if record.pid_ns is None:
+            return _legacy_liveness(record, current_boot)
         current_ns = pid_namespace()
         if current_ns is None or record.pid_ns != current_ns:
             return Liveness.UNKNOWN
