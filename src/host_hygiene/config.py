@@ -50,6 +50,7 @@ DEFAULT_BUDGET_SCAN_SECONDS = 30.0
 DEFAULT_VETO_BATCH = 200
 DEFAULT_VETO_TIMEOUT_SECONDS = 60.0
 DEFAULT_UNIT_TIMEOUT_MARGIN_SECONDS = 60.0
+DEFAULT_DRY_RUN_SIZE_SECONDS = 30.0
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 EVENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -84,6 +85,7 @@ PACKAGE_KEYS = {
     "residency_unreadable_allow",
     "over_budget_notify",
     "unit_timeout_margin_seconds",
+    "dry_run_size_seconds",
 }
 VOLUME_KEYS = {"name", "path"}
 ROOT_KEYS = {"name", "path"}
@@ -197,6 +199,7 @@ class PackageConfig:
     veto_batch: int = DEFAULT_VETO_BATCH
     veto_timeout_seconds: float = DEFAULT_VETO_TIMEOUT_SECONDS
     unit_timeout_margin_seconds: float = DEFAULT_UNIT_TIMEOUT_MARGIN_SECONDS
+    dry_run_size_seconds: float = DEFAULT_DRY_RUN_SIZE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -320,6 +323,7 @@ class Config:
             "veto_batch": self.package.veto_batch,
             "veto_timeout_seconds": self.package.veto_timeout_seconds,
             "unit_timeout_margin_seconds": self.package.unit_timeout_margin_seconds,
+            "dry_run_size_seconds": self.package.dry_run_size_seconds,
             "roots": {name: str(item.path) for name, item in self.roots.items()},
             "volumes": {item.name: str(item.path) for item in self.volumes},
             "pressure": dataclasses.asdict(self.pressure),
@@ -612,6 +616,10 @@ def _package(
     if not _number(margin) or not 0 <= margin < math.inf:
         check.add("[package] unit_timeout_margin_seconds must be a finite number >= 0")
         margin = DEFAULT_UNIT_TIMEOUT_MARGIN_SECONDS
+    sizing = table.get("dry_run_size_seconds", DEFAULT_DRY_RUN_SIZE_SECONDS)
+    if not _number(sizing) or not 0 < sizing < math.inf:
+        check.add("[package] dry_run_size_seconds must be a finite number > 0")
+        sizing = DEFAULT_DRY_RUN_SIZE_SECONDS
     for key in (
         "delete_veto",
         "pre_run",
@@ -654,6 +662,7 @@ def _package(
         veto_batch=veto_batch,
         veto_timeout_seconds=float(veto_timeout),
         unit_timeout_margin_seconds=float(margin),
+        dry_run_size_seconds=float(sizing),
         residency_unreadable_allow=_allow_entries(
             table.get("residency_unreadable_allow", []),
             check,
@@ -1013,6 +1022,26 @@ def parse(document: dict[str, Any], *, source: Path | None, profile: str | None)
         vars=dict(variables),
         memory=memory,
     )
+
+
+def source_line(source: Path | None, name: str, value: str) -> int | None:
+    """The line of *source* holding *value* as a quoted string: the first after the line that
+    names *name*, else the first in the file, else None when the file cannot be read."""
+    if source is None:
+        return None
+    try:
+        lines = source.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    quoted = (f'"{value}"', f"'{value}'")
+    named = re.compile(rf"""^\s*name\s*=\s*["']{re.escape(name)}["']""")
+    holding = [index for index, text in enumerate(lines, 1) if any(q in text for q in quoted)]
+    after = next((index for index, text in enumerate(lines, 1) if named.match(text)), None)
+    if after is not None:
+        later = [index for index in holding if index > after]
+        if later:
+            return later[0]
+    return holding[0] if holding else None
 
 
 def load(path: Path | str | None = None, *, profile: str | None = None) -> Config:

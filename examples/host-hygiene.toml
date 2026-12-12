@@ -17,6 +17,8 @@ veto_batch = 200
 veto_timeout_seconds = 60
 # A native unit stops a pass this long after its time_budget_seconds runs out.
 unit_timeout_margin_seconds = 60
+# A dry run sizes each entry it lists for at most this long in all, inside the pass budget.
+dry_run_size_seconds = 30
 scheduler = "native"
 pre_run = []
 # A process whose open files and cwd cannot be read keeps every root, because it might hold a

@@ -153,9 +153,25 @@ def listing(
 @dataclass(frozen=True)
 class Unbound:
     """Why a candidate could not be bound: ``over-limit`` when its tree holds more entries
-    than the limit, else ``unknown`` (a read error or the deadline)."""
+    than the limit, else ``unknown`` (a read error or the deadline). ``detail`` names the
+    limit, or the call, errno and path that failed."""
 
     reason: str
+    detail: str = field(default="", compare=False)
+
+
+def over_limit_detail(stage: str, limit: int) -> str:
+    if stage == "manifest":
+        return f"more than manifest_limit = {limit} entries"
+    return f"more than {limit} files, the flock probe's file limit"
+
+
+def _failed(call: str, error: OSError, path: str | os.PathLike[str]) -> Unbound:
+    name = errno.errorcode.get(error.errno or 0, type(error).__name__)
+    return Unbound("unknown", f"{call} {name}: {os.fspath(path)}")
+
+
+_DEADLINE = Unbound("unknown", "stopped at the pass deadline")
 
 
 class TreeOverLimit(Exception):
@@ -179,31 +195,32 @@ def bind(
         info = os.lstat(candidate.path)
         own = path_identity(candidate.path)
         parent = path_identity(candidate.path.parent)
-    except OSError:
-        return Unbound("unknown")
+    except OSError as error:
+        return _failed("lstat", error, candidate.path)
     manifest = {own}
     newest = info.st_mtime
     if real_dir(info):
         stack = [str(candidate.path)]
         while stack:
             if past(deadline):
-                return Unbound("unknown")
+                return _DEADLINE
+            directory = stack.pop()
             try:
-                entries = listing(stack.pop(), deadline)
-            except OSError:
-                return Unbound("unknown")
+                entries = listing(directory, deadline)
+            except OSError as error:
+                return _failed("scandir", error, directory)
             if entries is None:
-                return Unbound("unknown")
+                return _DEADLINE
             for entry in entries:
                 if past(deadline):
-                    return Unbound("unknown")
+                    return _DEADLINE
                 try:
                     entry_info, identity = _entry_stat(entry)
-                except OSError:
-                    return Unbound("unknown")
+                except OSError as error:
+                    return _failed("lstat", error, entry.path)
                 manifest.add(identity)
                 if len(manifest) > limit:
-                    return Unbound(OVER_LIMIT)
+                    return Unbound(OVER_LIMIT, over_limit_detail("manifest", limit))
                 newest = max(newest, entry_info.st_mtime)
                 if real_dir(entry_info):
                     stack.append(entry.path)
