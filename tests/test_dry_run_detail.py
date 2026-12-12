@@ -102,6 +102,77 @@ def test_given_a_size_walk_budget_that_runs_out_when_a_dry_run_runs_then_the_row
     assert isinstance(rows["tmpold"]["size_bytes"], int)
 
 
+SIZE_CLASS = """
+[[class]]
+name = "{name}"
+kind = "age-residue"
+roots = ["tmp"]
+match = {match}
+min_age_seconds = 600
+require = ["not-resident", "no-flock", "visible"]
+"""
+
+SIZE_PASSES = {
+    "two-classes": (
+        SIZE_CLASS.format(name="first", match='["big*"]')
+        + SIZE_CLASS.format(name="second", match='["small*"]')
+        + '\n[[pass]]\nname = "fast"\nclasses = ["first", "second"]\nevery_seconds = 300\n'
+    ),
+    "one-class": (
+        SIZE_CLASS.format(name="first", match='["*tree"]')
+        + '\n[[pass]]\nname = "fast"\nclasses = ["first"]\nevery_seconds = 300\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(SIZE_PASSES))
+def test_given_a_large_tree_sized_first_when_a_dry_run_runs_then_a_later_small_row_is_sized(
+    setup, capsys, monkeypatch, layout
+):
+    """The large tree is sized before the small one, by an earlier class or as an earlier row
+    of the same class. Only size-walk listings are slow (50 ms each, past a coarse clock
+    tick): the large tree needs 5 s against a 2 s budget, the small one two listings."""
+    from host_hygiene import classes
+
+    real_listing, real_tree_size = classes.listing, classes.tree_size
+    sizing = [False]
+
+    def slow_listing(directory, deadline):
+        found = real_listing(directory, deadline)
+        if sizing[0]:
+            time.sleep(0.05)
+        return found
+
+    def flagged_tree_size(path, deadline):
+        sizing[0] = True
+        try:
+            return real_tree_size(path, deadline)
+        finally:
+            sizing[0] = False
+
+    monkeypatch.setattr(classes, "listing", slow_listing)
+    monkeypatch.setattr(classes, "tree_size", flagged_tree_size)
+    setup.write(SIZE_PASSES[layout], package="dry_run_size_seconds = 2")
+    big = setup.root / "bigtree"
+    for index in range(100):
+        (big / f"d{index}").mkdir(parents=True)
+    _age(big)
+    _tree(setup.root / "smalltree", size=10)
+
+    code, result = cli_json(
+        capsys, "run", "--pass", "fast", "--dry-run", "--config", str(setup.file)
+    )
+
+    assert code == 0, result
+    rows = [row for report in result["classes"] for row in report["details"]]
+    names = [os.path.basename(row["target"]) for row in rows]
+    assert names.index("bigtree") < names.index("smalltree")
+    big_row, small_row = rows[names.index("bigtree")], rows[names.index("smalltree")]
+    assert big_row["size_partial"] is True
+    assert small_row["size_partial"] is False
+    assert small_row["size_bytes"] >= 10
+
+
 def test_given_a_real_plan_only_run_when_it_runs_then_rows_carry_no_size(setup, capsys):
     setup.write(AGE_PASS, apply=False)
     _tree(setup.root / "tmpold")
