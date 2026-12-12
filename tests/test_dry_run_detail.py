@@ -35,7 +35,10 @@ BIG_BYTES = 256 * 1024
 def _age(top, seconds: float = 7200) -> None:
     then = time.time() - seconds
     for path in [*top.rglob("*"), top]:
-        os.utime(path, (then, then), follow_symlinks=False)
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(path, (then, then), follow_symlinks=False)
+        else:
+            os.utime(path, (then, then))
 
 
 def _tree(top, files: int = 1, size: int = 1):
