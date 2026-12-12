@@ -1,0 +1,59 @@
+$ host-hygiene run --pass fast --config cfg.toml   # pass 4, exit 0
+{
+  "classes": [
+    {
+      "bytes_freed": 0,
+      "class": "scratch",
+      "command": null,
+      "deferred": 0,
+      "details": [],
+      "kind": "owner-root",
+      "over_budget": [],
+      "plan": [],
+      "reason": "",
+      "reclaimed": 0,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    },
+    {
+      "bytes_freed": 0,
+      "class": "quarantine-purge",
+      "command": null,
+      "deferred": 0,
+      "details": [],
+      "kind": "quarantine",
+      "plan": [],
+      "reason": "",
+      "reclaimed": 0,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    }
+  ],
+  "deferred_ran": [],
+  "dry_run": false,
+  "ended": 1797110339.3024287,
+  "event_deadline": false,
+  "events": {
+    "passes": [],
+    "reason": "",
+    "status": "drained"
+  },
+  "memory": null,
+  "outcome": "completed",
+  "over_budget_notice": null,
+  "pass": "fast",
+  "pressure": false,
+  "reason": "",
+  "residency_unknown": null,
+  "started": 1797110339.2804499,
+  "trigger": "manual",
+  "visibility": {
+    "blind": 0,
+    "readable": 183,
+    "reason": "",
+    "state": "visible"
+  },
+  "volumes": []
+}

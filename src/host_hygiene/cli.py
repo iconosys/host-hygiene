@@ -286,6 +286,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
                 if cause.get("more"):
                     print(f"    and {cause['more']} more")
                 print(f"  {cause.get('hint', '')}")
+        for row in report.chunking:
+            print(f"chunking\t{row['path']}\tentries_left={row.get('entries_left')}")
     return report.exit_code
 
 

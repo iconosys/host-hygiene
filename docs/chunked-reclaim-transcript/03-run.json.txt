@@ -1,0 +1,69 @@
+$ host-hygiene run --pass fast --config cfg.toml   # pass 3, exit 0
+{
+  "classes": [
+    {
+      "bytes_freed": 40960,
+      "class": "scratch",
+      "command": null,
+      "deferred": 0,
+      "details": [
+        {
+          "action": "removed",
+          "bytes_freed": 40960,
+          "inodes": 12,
+          "reason": "all-checks-held",
+          "stage": "proof",
+          "target": "/tmp/demo/root/hh-demo-18ju92ti",
+          "verdict": "proved"
+        }
+      ],
+      "kind": "owner-root",
+      "over_budget": [],
+      "plan": [],
+      "reason": "",
+      "reclaimed": 1,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    },
+    {
+      "bytes_freed": 0,
+      "class": "quarantine-purge",
+      "command": null,
+      "deferred": 0,
+      "details": [],
+      "kind": "quarantine",
+      "plan": [],
+      "reason": "",
+      "reclaimed": 0,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    }
+  ],
+  "deferred_ran": [],
+  "dry_run": false,
+  "ended": 1797110338.9393694,
+  "event_deadline": false,
+  "events": {
+    "passes": [],
+    "reason": "",
+    "status": "drained"
+  },
+  "memory": null,
+  "outcome": "completed",
+  "over_budget_notice": null,
+  "pass": "fast",
+  "pressure": false,
+  "reason": "",
+  "residency_unknown": null,
+  "started": 1797110338.757702,
+  "trigger": "manual",
+  "visibility": {
+    "blind": 0,
+    "readable": 185,
+    "reason": "",
+    "state": "visible"
+  },
+  "volumes": []
+}

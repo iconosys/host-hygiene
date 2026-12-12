@@ -119,6 +119,8 @@ CLASS_KEYS = {
         "nested_scan_seconds",
         "live_budget_bytes",
         "live_budget_scan_seconds",
+        "chunk_entries",
+        "chunk_max_per_pass",
     },
     "owner-process": {
         "name",
@@ -251,6 +253,8 @@ class ClassConfig:
     nested_scan_seconds: float = DEFAULT_NESTED_SCAN_SECONDS
     live_budget_bytes: int | None = None
     live_budget_scan_seconds: float = DEFAULT_LIVE_BUDGET_SCAN_SECONDS
+    chunk_entries: int | None = None
+    chunk_max_per_pass: int | None = None
     term_seconds: float = 10.0
     match: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
@@ -808,6 +812,14 @@ def _class(
             where,
             zero=False,
         )
+        for key in ("chunk_entries", "chunk_max_per_pass"):
+            count = raw.get(key)
+            if count is not None and (
+                isinstance(count, bool) or not isinstance(count, int) or count <= 0
+            ):
+                check.add(f"{where}: {key} must be a positive integer")
+                count = None
+            values[key] = count
     if kind == "owner-process":
         values["term_seconds"] = _seconds(check, raw, "term_seconds", 10.0, where, zero=False)
     if kind == "age-residue":
