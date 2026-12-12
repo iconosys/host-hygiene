@@ -315,8 +315,9 @@ def test_given_a_live_or_unknown_owner_over_the_limit_when_passes_run_then_nothi
     monkeypatch.setattr(owner, "liveness", lambda record: owner.Liveness.UNKNOWN)
     unknown = _report(run_pass(setup.load(), "fast"))
 
+    assert alive["refused"] == {"manifest/over-limit": 1}
+    assert unknown["refused"] == {"owner/unknown": 1}
     for report in (alive, unknown):
-        assert report["refused"] == {"manifest/over-limit": 1}
         assert report["reclaimed"] == 0
         assert "chunked" not in report
     assert _entries(root) == before

@@ -846,11 +846,15 @@ class OwnerRootClass:
             **({"cursor": problem} if problem else {}),
         }
 
-    def chunkable(self, candidate: Candidate, kept: ProofResult, ctx: RunContext) -> bool:
+    def chunk_refusal(
+        self, candidate: Candidate, kept: ProofResult, ctx: RunContext
+    ) -> ProofResult | None:
         if kept.reason != proof.OVER_LIMIT or kept.stage not in ("manifest", "flock"):
-            return False
+            return kept
         _, refusal = _owner_dead_past_grace(candidate.path, self.klass, ctx)
-        return refusal is None
+        if refusal is not None and refusal.reason in ("alive", "within-grace"):
+            return kept
+        return refusal
 
     def chunk_entries(self, ctx: RunContext) -> int:
         limits = [ctx.config.package.manifest_limit, proof.FLOCK_FILE_LIMIT]

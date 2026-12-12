@@ -294,7 +294,9 @@ Class kinds:
   splits into N chunks is gone within ceil(N / `chunk_max_per_pass`) + 1 passes; each level
   of directories too large for one chunk can add one pass more. The over-limit memory is not
   consulted for such a root, and a root whose owner is alive, unknown or within grace is
-  never chunked. The class report lists each chunked root under `chunked` with
+  never chunked. Since 0.2.14 such a root over a limit is reported by its owner refusal
+  (`owner/unknown`, `owner/missing-record`) rather than `manifest/over-limit`; an owner that is
+  alive or within grace still reports the over-limit keep. The class report lists each chunked root under `chunked` with
   `chunks_reclaimed`, `chunks_kept` and `entries_left`. `chunks/<class>.json` in the state
   dir keeps the same rows, and `status` lists each root that still exists under `chunking`
   (text: `chunking<TAB>path<TAB>entries_left=N`).
@@ -716,9 +718,20 @@ Changed in 0.1.5:
   from the current one. After that, on Linux, it reads UNKNOWN when the current pid namespace
   cannot be read, or when the record's `pid_ns` is missing or differs, so the root is kept as
   `owner/unknown`. On macOS and Windows `pid_ns` is `null` and ignored.
-- A record written by 0.1.4 has no `pid_ns`. It is kept until the host reboots, and then reads
-  DEAD by its `boot_id`. A 0.1.4 record with a `null` `boot_id` has no boot rule to apply, so it
-  stays UNKNOWN and is kept even after a reboot.
+- A record written by 0.1.4 has no `pid_ns`. Since 0.2.14 its owner is proved dead only by
+  evidence that does not depend on the pid namespace; anything else reads UNKNOWN and the root
+  is kept as `owner/unknown`:
+  - its `boot_id` differs from the current one;
+  - its `boot_id` is `null` and its `created_at` is before the current boot (`btime` in
+    `/proc/stat`);
+  - its `boot_id` is the current one, its pid is absent, and no process on the host has a
+    starttime (field 22 of `/proc/<pid>/stat`) equal to its `start_token`. This scan runs only
+    when the pass is in the init pid namespace (`pid:[4026531836]`) and `/proc` is mounted
+    with no `hidepid=` (other than `0` or `off`) and no `subset=`, so it sees every process. The
+    `start_token` must be a raw starttime of this boot, no larger than the ticks since boot. A
+    read error on any `/proc/<pid>/stat` other than a pid exiting mid-scan, or a malformed one,
+    makes the whole scan UNKNOWN. A live process that started in the same clock tick as the
+    dead owner keeps the root, which is the safe side.
 - A record file is read only when it is a regular file reached without a symlink, owned by the
   effective user on POSIX, and no larger than 4096 bytes. It is opened with `O_NOFOLLOW` and
   `O_NONBLOCK` where the OS has them, and the checks run on the open file, which must be the
