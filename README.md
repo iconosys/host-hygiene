@@ -67,8 +67,9 @@ which count what a real removal freed and so read 0 in a plan. Since 0.2.11 a dr
 - `size_bytes` and `size_partial` on every row of an `owner-root`, `age-residue` or
   `quarantine-purge` class: the allocated bytes of the entry's tree, walked the way a class
   budget walks (one device, no links). All the rows of one pass share a walk of
-  `[package] dry_run_size_seconds` (default 30), counted from the first size walk and
-  inside the pass deadline. Since 0.2.13 that time is split so no class or row can use it
+  `[package] dry_run_size_seconds` (default 30) inside the pass deadline. Only the time
+  spent inside size walks counts against it, so a class's scan between two size
+  walks uses none of it. Since 0.2.13 that time is split so no class or row can use it
   all up: when a class starts its size walks it gets an equal share of what is left among
   itself and the classes after it (the quarantine purge counts as one), and inside the
   class each row gets an equal share of what is left among itself and the rows after it.
