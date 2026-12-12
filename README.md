@@ -75,16 +75,20 @@ which count what a real removal freed and so read 0 in a plan. Since 0.2.11 a dr
   with `action = "kept"`, `stage = "config"`, `reason = "excluded"` and a `detail` naming
   the pattern, the class and the config line, for example
   `exclude = "cache-*" in [[class]] tmp-residue (/home/user/host-hygiene.toml:42)`. The line
-  is the first one after the class's `name` that holds the quoted pattern. These rows are
-  not counted under `refused`, and they come after the class's own rows, so they share the
-  25-row limit.
+  is the one in that class's `exclude` list that holds the quoted pattern (a profile
+  overlay's table of the same name counts too), else the first line that holds it. These
+  rows are not counted under `refused`. They come after the class's own rows, up to 25 of
+  them, besides the class's own 25. The scan for them is skipped once the pass deadline
+  has passed.
 
-On every run (since 0.2.11), a keep at `manifest` or `flock` names what stopped the proof in
-`detail`: `more than manifest_limit = N entries`, `more than N files, the flock probe's file
-limit`, or, for `manifest/unknown`, the call, the errno name and the path that failed, such as
-`scandir EACCES: /tmp/run-1/sub/locked`. A tree that holds a directory with mode 000 (a test
-that leaves one behind, say) reads that way. A remembered over-limit keep carries the same
-`detail`. The `stage` and `reason` tokens, and so the `refused` counts, are unchanged.
+On every run (since 0.2.11), a `manifest` keep and a `flock/over-limit` keep name what
+stopped the proof in `detail`: `more than manifest_limit = N entries`, `more than N files,
+the flock probe's file limit`, or, for `manifest/unknown`, the call (`lstat`, `scandir`, or
+`identity` for the Windows handle read), the errno name and the path that failed, such as
+`scandir EACCES: /tmp/run-1/sub/locked`, or `stopped at the pass deadline`. A tree that
+holds a directory with mode 000 (a test that leaves one behind, say) reads that way. A
+remembered over-limit keep carries the same `detail`. The `stage` and `reason` tokens, and
+so the `refused` counts, are unchanged.
 
 ## Commands
 

@@ -664,8 +664,7 @@ def _run_class(name: str, ctx: RunContext, after: str | None) -> tuple[ClassRepo
         elif isinstance(engine, AgeResidueClass):
             resume = _age_class(engine, ctx, report, apply, after, memory)
             if ctx.dry_run:
-                for outcome in engine.excluded(ctx):
-                    report.note(outcome)
+                report.note_excluded(engine.excluded(ctx))
                 report.size_details(ctx.size_walk_deadline())
         elif isinstance(engine, OwnerRootClass):
             resume = _path_class(engine, ctx, report, apply, after, memory)

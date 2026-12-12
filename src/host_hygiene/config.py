@@ -1024,9 +1024,10 @@ def parse(document: dict[str, Any], *, source: Path | None, profile: str | None)
     )
 
 
-def source_line(source: Path | None, name: str, value: str) -> int | None:
-    """The line of *source* holding *value* as a quoted string: the first after the line that
-    names *name*, else the first in the file, else None when the file cannot be read."""
+def source_line(source: Path | None, name: str, key: str, value: str) -> int | None:
+    """The line of *source* that holds *value* as a quoted string in the *key* list of the
+    table named *name*, else the first line holding it, else None. A profile overlay's table
+    of the same name is found when the base table's list does not hold the value."""
     if source is None:
         return None
     try:
@@ -1035,13 +1036,24 @@ def source_line(source: Path | None, name: str, value: str) -> int | None:
         return None
     quoted = (f'"{value}"', f"'{value}'")
     named = re.compile(rf"""^\s*name\s*=\s*["']{re.escape(name)}["']""")
-    holding = [index for index, text in enumerate(lines, 1) if any(q in text for q in quoted)]
-    after = next((index for index, text in enumerate(lines, 1) if named.match(text)), None)
-    if after is not None:
-        later = [index for index in holding if index > after]
-        if later:
-            return later[0]
-    return holding[0] if holding else None
+    keyed = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    table = re.compile(r"^\s*\[")
+    holding = [index for index, text in enumerate(lines) if any(q in text for q in quoted)]
+    for start, text in enumerate(lines):
+        if not named.match(text):
+            continue
+        listed = None
+        for index in range(start + 1, len(lines)):
+            if table.match(lines[index]) and listed is None:
+                break
+            if listed is None and keyed.match(lines[index]):
+                listed = index
+            if listed is not None:
+                if any(q in lines[index] for q in quoted):
+                    return index + 1
+                if "]" in lines[index].split("#", 1)[0]:
+                    break
+    return holding[0] + 1 if holding else None
 
 
 def load(path: Path | str | None = None, *, profile: str | None = None) -> Config:

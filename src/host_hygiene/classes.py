@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import itertools
 import json
 import math
 import os
@@ -255,11 +256,12 @@ class ClassReport:
             if outcome.action == "error":
                 self.status = "failing"
                 self.reason = f"{outcome.proof.stage}/{outcome.proof.reason}"
-        self.note(outcome)
-
-    def note(self, outcome: Outcome) -> None:
-        """List *outcome* in the details without counting it."""
         if len(self.details) < DETAIL_LIMIT or outcome.moved_to is not None:
+            self.details.append(outcome.as_json())
+
+    def note_excluded(self, outcomes: Iterable[Outcome]) -> None:
+        """List up to DETAIL_LIMIT excluded entries after the class's own rows, uncounted."""
+        for outcome in itertools.islice(outcomes, DETAIL_LIMIT):
             self.details.append(outcome.as_json())
 
     def size_details(self, deadline: float) -> None:
@@ -993,11 +995,11 @@ class AgeResidueClass:
     def excluded(self, ctx: RunContext) -> Iterable[Outcome]:
         """Each entry ``match`` selects and ``exclude`` keeps, kept as ``config/excluded`` with
         the pattern and the config line that names it."""
-        if self._match is None or self._keep is None:
+        if self._match is None or self._keep is None or ctx.expired():
             return
         source = ctx.config.source
         for root in _root_paths(self.klass, ctx.config):
-            for entry in sorted(_entries(root), key=lambda item: item.name):
+            for entry in sorted(_entries(root, ctx.deadline), key=lambda item: item.name):
                 if self._match.match(entry.name) is None or _is_owner_root(entry):
                     continue
                 pattern = next(
@@ -1005,7 +1007,7 @@ class AgeResidueClass:
                 )
                 if pattern is None:
                     continue
-                line = source_line(source, self.name, pattern)
+                line = source_line(source, self.name, "exclude", pattern)
                 where = "" if source is None else f" ({source}{'' if line is None else f':{line}'})"
                 detail = f'exclude = "{pattern}" in [[class]] {self.name}{where}'
                 kept = dataclasses.replace(refused("config", "excluded"), detail=detail)

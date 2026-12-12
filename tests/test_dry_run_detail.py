@@ -9,7 +9,7 @@ import os
 import time
 
 import pytest
-from conftest import cli_json
+from conftest import cli_json, run_cli
 
 from host_hygiene import proof
 
@@ -195,3 +195,63 @@ def test_given_an_entry_the_config_excludes_when_a_dry_run_runs_then_it_is_liste
     assert row["size_partial"] is False
     assert report["refused"] == {}
     assert report["would_remove"] == 1
+
+
+SHARED_PATTERN_PASS = """
+[[class]]
+name = "residue"
+kind = "age-residue"
+roots = ["tmp"]
+match = ["tmp*", "keep*"]
+exclude = [
+  "other*",
+  "keep*",
+]
+min_age_seconds = 600
+require = ["not-resident", "no-flock", "visible"]
+
+[[pass]]
+name = "fast"
+classes = ["residue"]
+every_seconds = 300
+"""
+
+
+def test_given_a_pattern_in_match_and_exclude_when_a_dry_run_runs_then_the_exclude_line_is_named(
+    setup, capsys
+):
+    setup.write(SHARED_PATTERN_PASS)
+    _tree(setup.root / "keep-state")
+    lines = setup.file.read_text(encoding="utf-8").splitlines()
+    line = next(n for n, text in enumerate(lines, 1) if text.strip() == '"keep*",')
+
+    row = _rows(_dry_run(capsys, setup))["keep-state"]
+
+    assert row["detail"] == f'exclude = "keep*" in [[class]] residue ({setup.file}:{line})'
+
+
+def test_given_a_class_with_a_full_detail_list_when_a_dry_run_runs_then_excluded_rows_still_appear(
+    setup, capsys
+):
+    setup.write(AGE_PASS)
+    for index in range(30):
+        (setup.root / f"tmp{index:02d}").mkdir()
+    _tree(setup.root / "tmpkeep-state")
+
+    report = _dry_run(capsys, setup)
+
+    row = _rows(report)["tmpkeep-state"]
+    assert report["refused"] == {"age/too-young": 30}
+    assert (row["stage"], row["reason"]) == ("config", "excluded")
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "true", '"30"', "nan", "inf"])
+def test_given_an_invalid_dry_run_size_budget_when_the_config_is_checked_then_it_is_refused(
+    setup, capsys, value
+):
+    setup.write(AGE_PASS, package=f"dry_run_size_seconds = {value}")
+
+    code, out, err = run_cli(capsys, "config", "check", "--config", str(setup.file))
+
+    assert code == 2
+    assert "dry_run_size_seconds must be a finite number > 0" in out + err

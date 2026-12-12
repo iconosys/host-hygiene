@@ -178,11 +178,10 @@ class TreeOverLimit(Exception):
     pass
 
 
-def _entry_stat(entry: os.DirEntry[str]) -> tuple[os.stat_result, Identity]:
-    info = os.lstat(entry.path)
+def _entry_identity(entry: os.DirEntry[str], info: os.stat_result) -> Identity:
     if sys.platform == "win32":
-        return info, path_identity(entry.path)
-    return info, identity_of(info)
+        return path_identity(entry.path)
+    return identity_of(info)
 
 
 def bind(
@@ -193,10 +192,13 @@ def bind(
     in full, holds more than *limit* entries or *deadline* passes."""
     try:
         info = os.lstat(candidate.path)
+    except OSError as error:
+        return _failed("lstat", error, candidate.path)
+    try:
         own = path_identity(candidate.path)
         parent = path_identity(candidate.path.parent)
     except OSError as error:
-        return _failed("lstat", error, candidate.path)
+        return _failed("identity", error, candidate.path)
     manifest = {own}
     newest = info.st_mtime
     if real_dir(info):
@@ -215,9 +217,13 @@ def bind(
                 if past(deadline):
                     return _DEADLINE
                 try:
-                    entry_info, identity = _entry_stat(entry)
+                    entry_info = os.lstat(entry.path)
                 except OSError as error:
                     return _failed("lstat", error, entry.path)
+                try:
+                    identity = _entry_identity(entry, entry_info)
+                except OSError as error:
+                    return _failed("identity", error, entry.path)
                 manifest.add(identity)
                 if len(manifest) > limit:
                     return Unbound(OVER_LIMIT, over_limit_detail("manifest", limit))
