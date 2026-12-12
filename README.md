@@ -166,6 +166,8 @@ nested_scan_max_entries = 200000  # owner-root only: entries one nested walk may
 nested_scan_seconds = 30    # owner-root only: walk time per pass for finding nested roots
 live_budget_bytes = 2147483648  # owner-root only, optional: report a live root above this size
 live_budget_scan_seconds = 20   # owner-root only: walk time for all of the class's live roots
+chunk_entries = 10000       # owner-root only, optional: entries per chunk of a dead root over a limit
+chunk_max_per_pass = 100    # owner-root only, optional: chunks the class proves per pass
 
 [[pass]]                    # when to run a list of classes
 name = "fast"
@@ -267,6 +269,29 @@ Class kinds:
   `{"pass": NAME, "over_budget": [...]}`, on stdin. The pass result records the send as
   `over_budget_notice`; a notifier that cannot start, times out or exits non-zero makes the
   pass `failing`. A profile overlay may retune `live_budget_bytes` per host.
+  Since 0.2.12 a root whose owner is dead past `grace_seconds`, but which holds more entries
+  than `manifest_limit` or the flock probe's 10000-file limit, is reclaimed in chunks rather
+  than kept forever. A chunk is a subtree of at most `chunk_entries` entries, or one file of a
+  directory too large to be one chunk. `chunk_entries` defaults to the smaller of the two
+  limits, and a larger value is cut to it. Chunks go deepest first. Each chunk is bound and
+  proved like any candidate. The root's owner must still read dead past grace. Every owner
+  record between the root and the chunk, and every one inside the chunk, must read dead past
+  grace. No entry in the chunk may be newer than `grace_seconds`. Residency, flock,
+  visibility and `delete_veto` apply, and the delete moves the chunk to quarantine and proves
+  it again before it removes anything. A chunk that fails a proof stays, and so does the root
+  with its owner record; the chunk is counted under the class's `refused`, with its path as
+  the row's `target`. A pass proves and reclaims one chunk at a time until its deadline or
+  `chunk_max_per_pass` chunks (no cap when unset). A pass the deadline stops is `deferred` and
+  the next pass resumes from the pass cursor; removed chunks are not walked again. The root's
+  own owner record and other `.host-hygiene*` entries are never a chunk. Once the tree is under
+  both limits, a later pass reclaims the root whole, with its record. A root whose top level
+  splits into N chunks is gone within ceil(N / `chunk_max_per_pass`) + 1 passes; each level
+  of directories too large for one chunk can add one pass more. The over-limit memory is not
+  consulted for such a root, and a root whose owner is alive, unknown or within grace is
+  never chunked. The class report lists each chunked root under `chunked` with
+  `chunks_reclaimed`, `chunks_kept` and `entries_left`. `chunks/<class>.json` in the state
+  dir keeps the same rows, and `status` lists each root that still exists under `chunking`
+  (text: `chunking<TAB>path<TAB>entries_left=N`).
 - `owner-process` ends a leftover process of a dead owner. A process is a candidate only when it
   runs as the same user, started after the owner (compared by start token), is still in the
   owner's session, and its `TMPDIR` (`TEMP` or `TMP` on Windows) equals the owner root. A
@@ -605,7 +630,9 @@ or through `Start-Process` on Windows.
   the same reason after one lstat, without walking it. A new identity or mtime, a changed
   limit, or a walk that is no longer over the limit drops the record. Only the top
   directory's mtime is compared, so a change deep in the tree alone does not bring the
-  candidate back for a proof; that only keeps it longer, it never removes anything.
+  candidate back for a proof; that only keeps it longer, it never removes anything. A dead
+  owner's root over a limit is chunked instead (since 0.2.12, see `owner-root`); no chunk is
+  ever larger than the limits, so no proof is skipped.
 - The move into quarantine goes relative to the holder dir's open handle, never its path: a
   directory fd on POSIX, and on Windows a handle opened without delete sharing and passed as
   `RootDirectory` to `NtSetInformationFile(FileRenameInformation)` on the candidate's own
