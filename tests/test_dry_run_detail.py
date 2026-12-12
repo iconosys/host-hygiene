@@ -80,8 +80,19 @@ def test_given_old_and_young_entries_when_a_dry_run_runs_then_each_row_carries_i
 
 
 def test_given_a_size_walk_budget_that_runs_out_when_a_dry_run_runs_then_the_row_is_partial(
-    setup, capsys
+    setup, capsys, monkeypatch
 ):
+    """Each listing outlasts the 1 us budget by more than a coarse clock tick (Windows)."""
+    from host_hygiene import classes
+
+    real_listing = classes.listing
+
+    def slow_listing(directory, deadline):
+        found = real_listing(directory, deadline)
+        time.sleep(0.05)
+        return found
+
+    monkeypatch.setattr(classes, "listing", slow_listing)
     setup.write(AGE_PASS, package="dry_run_size_seconds = 0.000001")
     _tree(setup.root / "tmpold", files=50)
 
