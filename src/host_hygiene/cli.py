@@ -35,17 +35,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.pass_name not in config.passes:
         print(f"host-hygiene: unknown pass {args.pass_name!r}", file=sys.stderr)
         return EXIT_USAGE
+    events = None if args.dry_run else trigger.drain_ready(config, skip=args.pass_name)
     item = config.passes[args.pass_name]
     if args.scheduled and health.fresh_for_schedule(config, item, time.time()):
         skipped = PassResult(
             args.pass_name, "skipped-fresh", SCHEDULE, args.dry_run, time.time(), reason="fresh"
         )
-        _print(record(config, skipped).as_json())
+        value = record(config, skipped).as_json()
+        if events is not None:
+            value["events"] = events
+        _print(value)
         return EXIT_OK
     started_by = SCHEDULE if args.scheduled else "manual"
     result = run_pass(config, args.pass_name, dry_run=args.dry_run, trigger=started_by)
     value = result.as_json()
-    if not args.dry_run:
+    if events is not None:
+        value["events"] = events
         value["deferred_ran"] = trigger.run_deferred(config, skip=args.pass_name)
     _print(value)
     return result.exit_code
