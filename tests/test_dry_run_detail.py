@@ -173,6 +173,51 @@ def test_given_a_large_tree_sized_first_when_a_dry_run_runs_then_a_later_small_r
     assert small_row["size_bytes"] >= 10
 
 
+SLOW_SCAN_PASS = (
+    SIZE_CLASS.format(name="first", match='["first*"]')
+    + SIZE_CLASS.format(name="slow", match='["slow*"]')
+    + SIZE_CLASS.format(name="last", match='["last*"]')
+    + '\n[[pass]]\nname = "fast"\nclasses = ["first", "slow", "last"]\nevery_seconds = 300\n'
+)
+
+
+def test_given_a_slow_scan_after_a_size_walk_when_a_dry_run_runs_then_the_last_class_is_sized(
+    setup, capsys, monkeypatch
+):
+    """The middle class's scan takes 5 s on a shifted clock against a 2 s size budget. Only
+    size walks count against that budget, so the last class's row is still fully sized."""
+    from host_hygiene import run
+
+    real_monotonic, real_age_class = time.monotonic, run._age_class
+    offset = [0.0]
+
+    def slow_age_class(engine, ctx, report, *args, **kwargs):
+        found = real_age_class(engine, ctx, report, *args, **kwargs)
+        if report.name == "slow":
+            offset[0] += 5.0
+        return found
+
+    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + offset[0])
+    monkeypatch.setattr(run, "_age_class", slow_age_class)
+    setup.write(SLOW_SCAN_PASS, package="dry_run_size_seconds = 2")
+    _tree(setup.root / "firsttree", size=10)
+    _tree(setup.root / "lasttree", size=10)
+
+    code, result = cli_json(
+        capsys, "run", "--pass", "fast", "--dry-run", "--config", str(setup.file)
+    )
+
+    assert code == 0, result
+    assert offset[0] == 5.0
+    rows = {
+        os.path.basename(row["target"]): row
+        for report in result["classes"]
+        for row in report["details"]
+    }
+    assert rows["lasttree"]["size_partial"] is False
+    assert rows["lasttree"]["size_bytes"] >= 10
+
+
 def test_given_a_real_plan_only_run_when_it_runs_then_rows_carry_no_size(setup, capsys):
     setup.write(AGE_PASS, apply=False)
     _tree(setup.root / "tmpold")

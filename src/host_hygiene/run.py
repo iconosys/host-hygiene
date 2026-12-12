@@ -752,12 +752,12 @@ def _run_class(name: str, ctx: RunContext, after: str | None) -> tuple[ClassRepo
             resume = _age_class(engine, ctx, report, apply, after, memory)
             if ctx.dry_run:
                 report.note_excluded(engine.excluded(ctx))
-                report.size_details(ctx.size_walk_deadline())
+                ctx.size_walk(report)
         elif isinstance(engine, OwnerRootClass):
             resume = _path_class(engine, ctx, report, apply, after, memory)
             report.nested_scan = engine.nested_scan
             if ctx.dry_run:
-                report.size_details(ctx.size_walk_deadline())
+                ctx.size_walk(report)
     except OSError as error:
         report.status = "failing"
         report.reason = f"{type(error).__name__}-{error.errno}"
@@ -928,7 +928,7 @@ def _purge_quarantine(
             if chosen:
                 _path_class(QuarantinePurge(chosen, owners), ctx, report, apply, None)
         if ctx.dry_run:
-            report.size_details(ctx.size_walk_deadline())
+            ctx.size_walk(report)
     except OSError as error:
         report.status = "failing"
         report.reason = f"{type(error).__name__}-{error.errno}"

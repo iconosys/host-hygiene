@@ -143,26 +143,27 @@ class RunContext:
     unreadable: dict[int, Unreadable] = field(default_factory=dict)
     event_bound: bool = False
     budget_deadline: float | None = None
-    size_deadline: float | None = None
+    size_spent: float = 0.0
     size_walks: int = 1
 
     def expired(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline
 
-    def size_walk_deadline(self) -> float:
-        """The end of one class's size walks. The pass's walks end ``dry_run_size_seconds``
-        after the first one starts, never past the pass deadline; each class gets an equal
-        share of what is left when its walks start, split over ``size_walks`` classes still
-        to walk, so time an earlier class did not use passes on to the later ones."""
-        now = time.monotonic()
-        if self.size_deadline is None:
-            self.size_deadline = now + self.config.package.dry_run_size_seconds
-        end = (
-            self.size_deadline if self.deadline is None else min(self.size_deadline, self.deadline)
-        )
-        share = max(0.0, end - now) / max(1, self.size_walks)
+    def size_walk(self, report: ClassReport) -> None:
+        """Size *report*'s rows. Only time spent inside these walks counts against the pass's
+        ``dry_run_size_seconds``; each class gets an equal share of what is unspent, split over
+        ``size_walks`` classes still to walk and capped by the pass deadline, so time an earlier
+        class did not use passes on and no non-size work between walks uses any up."""
+        start = time.monotonic()
+        left = self.config.package.dry_run_size_seconds - self.size_spent
+        if self.deadline is not None:
+            left = min(left, self.deadline - start)
+        share = max(0.0, left) / max(1, self.size_walks)
         self.size_walks = max(1, self.size_walks - 1)
-        return now + share
+        try:
+            report.size_details(start + share)
+        finally:
+            self.size_spent += time.monotonic() - start
 
     def command_deadline(self) -> float | None:
         """The cap on a subprocess: the event deadline for an event-bound pass, else the
