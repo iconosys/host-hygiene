@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.11"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.13"
 ```
 
 ## Releasing
@@ -67,7 +67,12 @@ which count what a real removal freed and so read 0 in a plan. Since 0.2.11 a dr
 - `size_bytes` and `size_partial` on every row of an `owner-root`, `age-residue` or
   `quarantine-purge` class: the allocated bytes of the entry's tree, walked the way a class
   budget walks (one device, no links). All the rows of one pass share a walk of
-  `[package] dry_run_size_seconds` (default 30), inside the pass deadline. A walk that time
+  `[package] dry_run_size_seconds` (default 30), counted from the first size walk and
+  inside the pass deadline. Since 0.2.13 that time is split so no class or row can use it
+  all up: when a class starts its size walks it gets an equal share of what is left among
+  itself and the classes after it (the quarantine purge counts as one), and inside the
+  class each row gets an equal share of what is left among itself and the rows after it.
+  Time a class or row does not use passes on to the ones after it. A walk that time
   stops, or that meets a directory it cannot list or an entry it cannot read, sets
   `size_partial` and `size_bytes` is what it counted so far. A run without `--dry-run`
   measures nothing extra and its rows carry neither field.

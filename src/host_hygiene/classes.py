@@ -144,18 +144,25 @@ class RunContext:
     event_bound: bool = False
     budget_deadline: float | None = None
     size_deadline: float | None = None
+    size_walks: int = 1
 
     def expired(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline
 
     def size_walk_deadline(self) -> float:
-        """The end of the dry run's size walks: ``dry_run_size_seconds`` from the first one,
-        shared by every class of the pass, and never past the pass deadline."""
+        """The end of one class's size walks. The pass's walks end ``dry_run_size_seconds``
+        after the first one starts, never past the pass deadline; each class gets an equal
+        share of what is left when its walks start, split over ``size_walks`` classes still
+        to walk, so time an earlier class did not use passes on to the later ones."""
+        now = time.monotonic()
         if self.size_deadline is None:
-            self.size_deadline = time.monotonic() + self.config.package.dry_run_size_seconds
-        if self.deadline is None:
-            return self.size_deadline
-        return min(self.size_deadline, self.deadline)
+            self.size_deadline = now + self.config.package.dry_run_size_seconds
+        end = (
+            self.size_deadline if self.deadline is None else min(self.size_deadline, self.deadline)
+        )
+        share = max(0.0, end - now) / max(1, self.size_walks)
+        self.size_walks = max(1, self.size_walks - 1)
+        return now + share
 
     def command_deadline(self) -> float | None:
         """The cap on a subprocess: the event deadline for an event-bound pass, else the
@@ -267,9 +274,12 @@ class ClassReport:
             self.details.append(outcome.as_json())
 
     def size_details(self, deadline: float) -> None:
-        """Give each listed path its allocated bytes, walked until *deadline*."""
-        for row in self.details:
-            size = tree_size(Path(row["target"]), deadline)
+        """Give each listed path its allocated bytes. Each row walks for an equal share of the
+        time left before *deadline*, so a row that finishes early leaves its time to the rest."""
+        for position, row in enumerate(self.details):
+            now = time.monotonic()
+            share = max(0.0, deadline - now) / (len(self.details) - position)
+            size = tree_size(Path(row["target"]), now + share)
             row["size_bytes"] = size.bytes
             row["size_partial"] = size.partial
 
