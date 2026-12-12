@@ -1,0 +1,4 @@
+$ host-hygiene status --config cfg.toml   # after pass 4, exit 0
+fast	fresh	last_success=1797110339.3024287
+$ ls -A <root>
+(root is gone)

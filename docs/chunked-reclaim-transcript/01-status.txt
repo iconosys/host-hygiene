@@ -1,0 +1,8 @@
+$ host-hygiene status --config cfg.toml   # after pass 1, exit 0
+fast	fresh	last_success=1797110337.807363
+chunking	/tmp/demo/root/hh-demo-18ju92ti	entries_left=32
+$ ls -A <root>
+.host-hygiene-owner.json
+part2
+part3
+part4

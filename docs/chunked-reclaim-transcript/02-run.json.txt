@@ -1,0 +1,86 @@
+$ host-hygiene run --pass fast --config cfg.toml   # pass 2, exit 0
+{
+  "classes": [
+    {
+      "bytes_freed": 73728,
+      "chunked": [
+        {
+          "chunks_kept": 0,
+          "chunks_reclaimed": 2,
+          "entries_left": 12,
+          "path": "/tmp/demo/root/hh-demo-18ju92ti"
+        }
+      ],
+      "class": "scratch",
+      "command": null,
+      "deferred": 0,
+      "details": [
+        {
+          "action": "removed",
+          "bytes_freed": 36864,
+          "inodes": 10,
+          "reason": "all-checks-held",
+          "stage": "proof",
+          "target": "/tmp/demo/root/hh-demo-18ju92ti/part2",
+          "verdict": "proved"
+        },
+        {
+          "action": "removed",
+          "bytes_freed": 36864,
+          "inodes": 10,
+          "reason": "all-checks-held",
+          "stage": "proof",
+          "target": "/tmp/demo/root/hh-demo-18ju92ti/part3",
+          "verdict": "proved"
+        }
+      ],
+      "kind": "owner-root",
+      "over_budget": [],
+      "plan": [],
+      "reason": "",
+      "reclaimed": 2,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    },
+    {
+      "bytes_freed": 0,
+      "class": "quarantine-purge",
+      "command": null,
+      "deferred": 0,
+      "details": [],
+      "kind": "quarantine",
+      "plan": [],
+      "reason": "",
+      "reclaimed": 0,
+      "refused": {},
+      "status": "completed",
+      "would_remove": 0
+    }
+  ],
+  "deferred_ran": [],
+  "dry_run": false,
+  "ended": 1797110338.3955183,
+  "event_deadline": false,
+  "events": {
+    "passes": [],
+    "reason": "",
+    "status": "drained"
+  },
+  "memory": null,
+  "outcome": "completed",
+  "over_budget_notice": null,
+  "pass": "fast",
+  "pressure": false,
+  "reason": "",
+  "residency_unknown": null,
+  "started": 1797110338.1240592,
+  "trigger": "manual",
+  "visibility": {
+    "blind": 0,
+    "readable": 185,
+    "reason": "",
+    "state": "visible"
+  },
+  "volumes": []
+}

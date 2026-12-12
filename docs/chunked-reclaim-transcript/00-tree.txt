@@ -1,0 +1,2 @@
+$ find <root> | wc -l
+52
