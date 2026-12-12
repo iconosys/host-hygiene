@@ -26,7 +26,8 @@ _VANISHED = frozenset({errno.ENOENT, errno.ESRCH})
 _DENIED = frozenset({errno.EACCES, errno.EPERM})
 
 Residency = Literal["none", "resident", "unknown"]
-FlockState = Literal["none", "held", "unknown"]
+FlockState = Literal["none", "held", "unknown", "over-limit"]
+OVER_LIMIT = "over-limit"
 
 
 class SharingViolation(PermissionError):
@@ -112,6 +113,7 @@ class Candidate:
     identity: Identity | None = None
     parent_identity: Identity | None = None
     manifest: frozenset[Identity] | None = None
+    newest: float | None = None
 
     def __post_init__(self) -> None:
         path = Path(os.path.abspath(self.path))
@@ -148,39 +150,61 @@ def listing(
     return found
 
 
+@dataclass(frozen=True)
+class Unbound:
+    """Why a candidate could not be bound: ``over-limit`` when its tree holds more entries
+    than the limit, else ``unknown`` (a read error or the deadline)."""
+
+    reason: str
+
+
+class TreeOverLimit(Exception):
+    pass
+
+
+def _entry_stat(entry: os.DirEntry[str]) -> tuple[os.stat_result, Identity]:
+    info = os.lstat(entry.path)
+    if sys.platform == "win32":
+        return info, path_identity(entry.path)
+    return info, identity_of(info)
+
+
 def bind(
     candidate: Candidate, *, limit: int = DEFAULT_MANIFEST_LIMIT, deadline: float | None = None
-) -> Candidate | None:
-    """*candidate* with its identity and the manifest of every entry in its tree, or None when
-    the tree cannot be read in full, holds more than *limit* entries or *deadline* passes."""
+) -> Candidate | Unbound:
+    """*candidate* with its identity, the manifest of every entry in its tree and the newest
+    mtime among them, all read from one lstat per entry. Unbound when the tree cannot be read
+    in full, holds more than *limit* entries or *deadline* passes."""
     try:
         info = os.lstat(candidate.path)
         own = path_identity(candidate.path)
         parent = path_identity(candidate.path.parent)
     except OSError:
-        return None
+        return Unbound("unknown")
     manifest = {own}
+    newest = info.st_mtime
     if real_dir(info):
         stack = [str(candidate.path)]
         while stack:
             if past(deadline):
-                return None
+                return Unbound("unknown")
             try:
                 entries = listing(stack.pop(), deadline)
             except OSError:
-                return None
+                return Unbound("unknown")
             if entries is None:
-                return None
+                return Unbound("unknown")
             for entry in entries:
                 if past(deadline):
-                    return None
+                    return Unbound("unknown")
                 try:
-                    entry_info = os.lstat(entry.path)
-                    manifest.add(path_identity(entry.path))
+                    entry_info, identity = _entry_stat(entry)
                 except OSError:
-                    return None
+                    return Unbound("unknown")
+                manifest.add(identity)
                 if len(manifest) > limit:
-                    return None
+                    return Unbound(OVER_LIMIT)
+                newest = max(newest, entry_info.st_mtime)
                 if real_dir(entry_info):
                     stack.append(entry.path)
     return Candidate(
@@ -190,6 +214,7 @@ def bind(
         own,
         parent,
         frozenset(manifest),
+        newest,
     )
 
 
@@ -376,6 +401,7 @@ class Unreadable:
     name: str
     exe: str
     owner_known: bool
+    read: str = ""
 
     def as_json(self) -> dict[str, object]:
         return {
@@ -383,6 +409,7 @@ class Unreadable:
             "name": self.name or "unreadable",
             "exe": self.exe,
             "owner": "same-user" if self.owner_known else "unknown",
+            "denied": self.read or "unknown",
         }
 
 
@@ -436,19 +463,38 @@ def _maps_linux(pid: int) -> list[str]:
     return paths
 
 
+class _Denied(psutil.AccessDenied):
+    """A residency read the process refused, carrying which one."""
+
+    def __init__(self, pid: int, read: str) -> None:
+        super().__init__(pid)
+        self.read = read
+
+
+def _read(process: psutil.Process, what: str, call: Callable[[], list[str]]) -> list[str]:
+    try:
+        return call()
+    except psutil.NoSuchProcess:
+        raise
+    except psutil.Error as error:
+        raise _Denied(process.pid, what) from error
+
+
 def _view(process: psutil.Process) -> _ProcessView:
     view = _ProcessView(process.pid)
-    view.paths.append(process.cwd())
+    view.paths.extend(_read(process, "cwd", lambda: [process.cwd()]))
     if sys.platform == "win32":
         return view
-    view.paths.extend(item.path for item in process.open_files())
+    view.paths.extend(
+        _read(process, "open_files", lambda: [item.path for item in process.open_files()])
+    )
     if sys.platform.startswith("linux"):
         try:
             view.paths.extend(_maps_linux(process.pid))
         except (FileNotFoundError, ProcessLookupError) as error:
             raise psutil.NoSuchProcess(process.pid) from error
         except PermissionError as error:
-            raise psutil.AccessDenied(process.pid) from error
+            raise _Denied(process.pid, "maps") from error
     return view
 
 
@@ -459,6 +505,40 @@ class AllowEntry:
     root_parent: str = ""
     parent_exe: str = ""
     started_within_seconds: float = 0.0
+    unit: str = ""
+
+
+def _read_proc_text(pid: int, name: str) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/{name}").read_text()
+    except OSError:
+        return None
+
+
+def _read_cgroup(pid: int) -> str | None:
+    return _read_proc_text(pid, "cgroup")
+
+
+CGROUP_READER: Callable[[int], str | None] = _read_cgroup
+
+
+def _unit_matches(process: psutil.Process, entry: AllowEntry) -> bool:
+    """A process in a declared user unit's cgroup under this user's own manager."""
+    if sys.platform == "win32" or not hasattr(os, "getuid"):
+        return False
+    text = CGROUP_READER(process.pid)
+    if text is None:
+        return False
+    uid = os.getuid()
+    manager = f"user@{uid}.service"
+    prefix = ["", "user.slice", f"user-{uid}.slice", manager]
+    for line in text.splitlines():
+        if not line.startswith("0::"):
+            continue
+        parts = line[3:].split("/")
+        if parts[:4] == prefix and entry.unit in parts[4:]:
+            return True
+    return False
 
 
 def _root_owned_unwritable(path: str) -> bool:
@@ -558,6 +638,8 @@ def _allowed(
     for entry in allow:
         if entry.exe and _exe_matches(process, entry.exe):
             return True
+        if entry.unit and _unit_matches(process, entry):
+            return True
         if entry.name and entry.root_parent and _parent_matches(process, entry, table):
             return True
         if entry.name and entry.parent_exe and _parent_exe_matches(process, entry, table):
@@ -572,8 +654,9 @@ def _label(process: psutil.Process) -> str:
         return ""
 
 
-def _unreadable(process: psutil.Process, owner_known: bool) -> Unreadable:
-    return Unreadable(process.pid, _label(process), _read_exe(process) or "unreadable", owner_known)
+def _unreadable(process: psutil.Process, owner_known: bool, read: str) -> Unreadable:
+    exe = _read_exe(process) or "unreadable"
+    return Unreadable(process.pid, _label(process), exe, owner_known, read)
 
 
 OWNER_UNKNOWN = "unreadable-process-owner-unknown"
@@ -601,13 +684,14 @@ class ResidencySnapshot:
                 continue
             try:
                 if same is None:
-                    raise psutil.AccessDenied(process.pid)
+                    raise _Denied(process.pid, "owner")
                 views.append(_view(process))
             except psutil.NoSuchProcess:
                 continue
-            except psutil.Error:
+            except psutil.Error as error:
                 if not _allowed(process, allowed, table):
-                    unreadable.append(_unreadable(process, same is True))
+                    read = getattr(error, "read", "process")
+                    unreadable.append(_unreadable(process, same is True, read))
         return cls(tuple(views), tuple(unreadable))
 
     def residents(self, path: Path) -> ResidencyResult:
@@ -661,7 +745,7 @@ def tree_files(path: Path, limit: int, deadline: float | None = None) -> list[Pa
             except OSError:
                 return None
             if len(found) > limit:
-                return None
+                raise TreeOverLimit(path)
     return found
 
 
@@ -707,7 +791,10 @@ def _candidate_files(path: Path, limit: int, deadline: float | None = None) -> l
 
 
 def flock_state(path: Path, deadline: float | None = None) -> FlockState:
-    files = _candidate_files(path, FLOCK_FILE_LIMIT, deadline)
+    try:
+        files = _candidate_files(path, FLOCK_FILE_LIMIT, deadline)
+    except TreeOverLimit:
+        return OVER_LIMIT
     if files is None:
         return "unknown"
     if sys.platform == "win32":
@@ -903,7 +990,10 @@ if sys.platform == "win32":
         return "none"
 
     def _restart_manager_holders(path: Path) -> tuple[int, ...] | None:
-        files = _candidate_files(path, RESIDENCY_FILE_LIMIT)
+        try:
+            files = _candidate_files(path, RESIDENCY_FILE_LIMIT)
+        except TreeOverLimit:
+            return None
         if files is None:
             return None
         if not files:

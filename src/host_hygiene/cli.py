@@ -12,12 +12,14 @@ from typing import Any
 
 from host_hygiene import __version__, delete, health, measure, owner, state, trigger
 from host_hygiene.config import Config, ConfigError, current_platform, load
-from host_hygiene.run import run_pass
+from host_hygiene.run import PassResult, record, run_pass
 from host_hygiene.schedule import api as schedule_api
 
+EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_UNAVAILABLE = 3
 FALLBACKS = ("cron", "hook")
+SCHEDULE = "schedule"
 
 
 def _print(value: Any) -> None:
@@ -34,7 +36,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"host-hygiene: unknown pass {args.pass_name!r}", file=sys.stderr)
         return EXIT_USAGE
     events = None if args.dry_run else trigger.drain_ready(config, skip=args.pass_name)
-    result = run_pass(config, args.pass_name, dry_run=args.dry_run, trigger="manual")
+    item = config.passes[args.pass_name]
+    if args.scheduled and health.fresh_for_schedule(config, item, time.time()):
+        skipped = PassResult(
+            args.pass_name, "skipped-fresh", SCHEDULE, args.dry_run, time.time(), reason="fresh"
+        )
+        value = record(config, skipped).as_json()
+        if events is not None:
+            value["events"] = events
+        _print(value)
+        return EXIT_OK
+    started_by = SCHEDULE if args.scheduled else "manual"
+    result = run_pass(config, args.pass_name, dry_run=args.dry_run, trigger=started_by)
     value = result.as_json()
     if events is not None:
         value["events"] = events
@@ -268,7 +281,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
             if cause:
                 print("  residency unknown: these processes could not be read")
                 for item in cause.get("processes", []):
-                    print(f"    pid {item['pid']}\t{item['name']}\t{item['exe']}")
+                    denied = item.get("denied", "unknown")
+                    print(f"    pid {item['pid']}\t{item['name']}\t{item['exe']}\tdenied {denied}")
                 if cause.get("more"):
                     print(f"    and {cause['more']} more")
                 print(f"  {cause.get('hint', '')}")
@@ -304,6 +318,7 @@ def parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", parents=[common])
     run.add_argument("--pass", dest="pass_name", required=True)
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     run.set_defaults(handler=_cmd_run)
 
     event = commands.add_parser("event", parents=[common])

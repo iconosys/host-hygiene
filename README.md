@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.7"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.10"
 ```
 
 ## Releasing
@@ -95,7 +95,7 @@ pre_run = []                # argv run before each pass: 0 runs, 75 holds, other
                             # a held pass still measures, see Pressure and pre_run
 signal_broker = []          # macOS: argv that receives one signal request as JSON on stdin
 signal_keep_exe = []        # executables that are never signalled
-manifest_limit = 50000      # descendants bound at proof time; over it the proof is unknown
+manifest_limit = 50000      # descendants bound at proof time; over it: manifest/over-limit
 quarantine_grace_seconds = 86400  # quarantine leftovers older than this are purged
 residency_unreadable_allow = []  # declared trusts for unreadable processes, see below
 over_budget_notify = []     # argv sent the pass's over-budget live roots as JSON on stdin
@@ -127,6 +127,7 @@ name = "session-scratch"
 kind = "owner-root"         # owner-root | owner-process | age-residue | tool-command | command
 roots = ["tmp"]
 grace_seconds = 60
+yields = false              # skipped while a pass in yield_to runs; default true, owner-root false
 nested_depth = 0            # owner-root only: also take owner roots up to this many levels down
 nested_scan_max_entries = 200000  # owner-root only: entries one nested walk may read
 nested_scan_seconds = 30    # owner-root only: walk time per pass for finding nested roots
@@ -139,7 +140,9 @@ classes = ["session-scratch"]
 every_seconds = 300
 on = ["session-end", "pressure"]
 time_budget_seconds = 300   # when it runs out the rest is deferred and resumed next run
-yield_to = []               # skip this pass while any of these passes runs
+yield_to = []               # skip the yielding classes while any of these passes runs
+start_when_fresh = true     # false: install and deferred starts wait out every_seconds;
+                            # the default is false for a pass another pass yields to
 
 [profile.example-host]      # an overlay selected with --profile
 platform = "linux"          # linux | macos | windows
@@ -161,12 +164,12 @@ Class kinds:
   or by an exit event that names the owner with `--pid` or `--path`. An exit event records that
   reading at the event's time and stamps its queue item `ready` when the reading is as old as the
   largest `grace_seconds` of the `owner-root` and `owner-process` classes that hold the owner's
-  roots (since 0.2.7; before, the largest of every such class in the passes the event runs).
+  roots (since 0.2.10; before, the largest of every such class in the passes the event runs).
   The drain claims only items that are ready within `event_budget_seconds`, waits for them,
   then runs their passes within `event_budget_seconds`, so the wait never uses up the budget.
   When those passes finish inside the budget, the exit itself reaps the root. An item ready
   later stays in `events/pending` with its `ready` stamp, and the drain never sleeps for it
-  while it holds the worker lock (since 0.2.7; before, it slept out the largest grace, up to an
+  while it holds the worker lock (since 0.2.10; before, it slept out the largest grace, up to an
   hour, while every other event returned `worker-busy`). The first event or scheduled pass after
   that time drains it. The whole drain keeps one deadline, the grace wait it actually took plus
   the budget (never more than twice the budget), counted from when it starts, including the
@@ -176,8 +179,9 @@ Class kinds:
   An event that names no owner still in its grace (`install`, `pressure`, `manual`) gets the
   budget alone. When the deadline passes, events still queued stay queued and the passes not
   yet run are recorded `deferred`, for the next event or scheduled pass. `host-hygiene run`
-  (the path every timer takes) first drains the items that are ready now, without waiting for
-  any grace, and reports that drain under `events` (`status` is `drained`, `worker-busy` when
+  (the path every timer takes, as `run --pass <name> --scheduled`) first drains the items that
+  are ready now, without waiting for any grace, and reports that drain under `events`, also when
+  the pass itself is `skipped-fresh` (`status` is `drained`, `worker-busy` when
   an event drain holds the lock, or `partial` with `reason = "drain-<errno>"`); it never runs
   its own pass inside that drain, and a busy worker never holds it up. When a pass in the drain raises an
   I/O error (since 0.2.3), the event keeps the outcome of every pass that finished, records the
@@ -257,7 +261,10 @@ Class kinds:
   that only names a path, such as `tail -f`, keeps that tree while it runs. `no-flock` probes every file in a directory candidate, and a
   regular-file candidate itself, for a lock. Any other candidate type (a socket, a FIFO, a
   device, a symlink to a directory or a dangling one, a reparse-point file on Windows) reads
-  `flock/unknown` and is kept. With `trim_min_age_seconds` (new in 0.2.0, at least 600) the
+  `flock/unknown` and is kept, and a directory with more than 10000 files reads
+  `flock/over-limit` and is kept. The age is the newest mtime the manifest walk read (see
+  Safety contract), so the age proof has the manifest's entry limit (since 0.2.7; before, a
+  second walk stopped at 10000 entries and read `age/unknown`). With `trim_min_age_seconds` (new in 0.2.0, at least 600) the
   class takes part in the trim tier, see The trim tier. With `max_bytes` (new in 0.2.0) it
   also holds its entries under a byte budget, see Class budgets.
 - `tool-command` runs a tool's own cleanup command. `run` may use `{volume}` (the path of the
@@ -393,9 +400,13 @@ scan took 106 s and one manifest walk 239 s, and the pass overran its 240 s budg
 ### Passes that yield
 
 `yield_to` (new in 0.2.5) lists other passes of the same config. A pass that starts while one
-of them holds its lock runs no class: its record is `partial-deferred` with reason
-`yield-to-<pass>`, and every class in it reads `skipped-busy`, as a tool-command class whose
-tool is busy does. Its cursor is unchanged and its next scheduled run tries again. The check
+of them holds its lock skips each class whose `yields` is true: that class reads
+`skipped-busy`, as a tool-command class whose tool is busy does, and the pass record is
+`partial-deferred` with reason `yield-to-<pass>`. `yields` defaults to true for every kind
+but `owner-root` (since 0.2.7). An owner-root class runs, from the first class of the pass
+and with the quarantine purge limited to its roots, so a root whose owner exited is reclaimed
+by the next fast pass even while a long daily pass runs. A pass whose classes all yield runs
+none, as before 0.2.7. Either way its cursor is unchanged and its next run resumes from it. The check
 only takes and drops the other pass's lock, and every pass waits up to a second for its own
 lock, so the check never makes the other pass skip. A fast pass that yields to a daily pass
 over the same roots no longer walks them while the daily pass does, which matters on a host
@@ -440,6 +451,23 @@ A `hook-due` pass keeps the event deadline for its path-class work. `event insta
 the passes whose `on` lists `install`, never a `hook-due` pass or a deferred one, so the
 installer's call stays within the event budget on every backend; the next event runs whatever
 is overdue.
+
+A pass with `start_when_fresh = false` is not started by an `install` event or a deferred
+rerun while its last success (as `status` counts it) is within its `every_seconds` (since
+0.2.7). The event result lists it as `skipped-fresh`, no history record is written, and the
+pass leaves the deferred list, since that success already covers it. The key defaults to false
+for a pass another pass names in `yield_to`, such as a daily backstop the fast pass yields
+to, and to true for every other pass, so an event's own fast pass still starts at once.
+
+The same key holds a scheduled run (since 0.2.7). Every unit `schedule install` writes runs
+`run --pass <name> --scheduled`. Such a run of a pass with `start_when_fresh = false` whose
+last success ended less than `every_seconds - time_budget_seconds -
+unit_timeout_margin_seconds` ago does no work: it records `skipped-fresh` with reason `fresh`
+and trigger `schedule`, and exits 0. The timer keeps `OnActiveSec=2min`, so after a reboot
+or a `daemon-reload` a stale pass still runs within minutes and a fresh one skips at once.
+The window leaves out the longest a unit may run because the timer's interval counts from
+the start of the last run, so the regular tick after a run that used its whole budget still
+runs. A `run --pass` without `--scheduled` always runs.
 
 ## Schedulers
 
@@ -534,6 +562,17 @@ or through `Start-Process` on Windows.
   the proofs are run again, and each descendant is renamed into a fresh 0700 isolation dir,
   compared with the manifest there, and only then unlinked. Directories are removed with `rmdir`. Any entry not in
   the manifest, or any mismatch, stops the candidate with `changed-after-proof`.
+- The manifest walk reads each entry with one lstat (two on Windows, where the identity comes
+  from a handle), and an age-residue class takes the candidate's newest mtime from the same
+  reads, so an entry whose age was proved is an entry the delete checks against the manifest.
+  A tree with more than `manifest_limit` entries is kept as `manifest/over-limit`.
+- A candidate kept only for the size of its tree (`manifest/over-limit`, `flock/over-limit`)
+  is recorded once in `over-limit/<class>.json` in the state dir, with its `(st_dev, st_ino)`,
+  its mtime and the limit (since 0.2.7). A later pass that reads the same three keeps it with
+  the same reason after one lstat, without walking it. A new identity or mtime, a changed
+  limit, or a walk that is no longer over the limit drops the record. Only the top
+  directory's mtime is compared, so a change deep in the tree alone does not bring the
+  candidate back for a proof; that only keeps it longer, it never removes anything.
 - The move into quarantine goes relative to the holder dir's open handle, never its path: a
   directory fd on POSIX, and on Windows a handle opened without delete sharing and passed as
   `RootDirectory` to `NtSetInformationFile(FileRenameInformation)` on the candidate's own
@@ -639,8 +678,11 @@ process's uids are denied, on Windows when `username()` is denied), so it errs t
 roots.
 
 The `run` result, `status --json` and the `status` text name the cause: each unreadable
-process's pid, name and executable (or `unreadable`), up to 20 with a count of the rest, and a
-pointer to `residency_unreadable_allow`.
+process's pid, name, executable (or `unreadable`) and the read that was denied (`cwd`,
+`open_files`, `maps` on Linux, or `owner`; `denied` in JSON), up to 20 with a count of the rest,
+and a pointer to `residency_unreadable_allow`. A non-dumpable process, such as an Airflow 3
+worker, typically reads its executable, cwd and maps and denies only `open_files`; the veto
+stays, as a file it holds cannot be ruled out.
 
 `[package] residency_unreadable_allow` lets you declare that a specific unreadable process
 holds no file in a reap root. Each entry declares that its executable never holds files
@@ -655,6 +697,7 @@ residency_unreadable_allow = [
   { exe = "/usr/libexec/lsd" },
   { name = "sshd", root_parent = "sshd" },
   { name = "(sd-pam)", parent_exe = "/usr/lib/systemd/systemd", started_within_seconds = 2 },
+  { systemd_user_unit = "airflow-scheduler.service" },
 ]
 ```
 
@@ -679,13 +722,23 @@ residency_unreadable_allow = [
   tells it apart. `config check` accepts a window from 0 to 10 seconds and an absolute
   `parent_exe`; measure the gap on the host and keep the window small.
 
+- `systemd_user_unit` matches a process whose cgroup v2 line (`0::<path>`) lies inside
+  `/user.slice/user-<uid>.slice/user@<uid>.service/`, where `<uid>` is the uid the pass runs
+  as, and names exactly that unit as a whole path component. It covers a long-lived service the
+  user's own systemd manager runs and whose processes hide their files on purpose: Airflow 3's
+  workers call `prctl(PR_SET_DUMPABLE, 0)`, so their executable and open files are unreadable,
+  while `/proc/<pid>/cgroup` stays readable. No process outside the unit matches by accident,
+  but a same-user process can move itself into the unit's cgroup on purpose, and every process
+  of the unit is then ignored for every root. A process with no readable cgroup v2 line never
+  matches. The value must end in `.service`.
+
 A bare name, a `name` alone, or any other key fails `config check`. Each OS has its own rule:
 
-- Linux: all three forms. `exe` and `parent_exe` need a root-owned file the user cannot write.
-- macOS: all three forms. `exe` and `parent_exe` also need the SIP `restricted` flag on the file.
+- Linux: all four forms. `exe` and `parent_exe` need a root-owned file the user cannot write.
+- macOS: the first three forms; `systemd_user_unit` fails `config check`. `exe` and `parent_exe` also need the SIP `restricted` flag on the file.
 - Windows: only `exe`. The file must be owned by SYSTEM, Administrators or TrustedInstaller,
   `AccessCheck` must deny the user write access, and the opened handle's final path must equal
-  the entry. `name`/`root_parent` and `name`/`parent_exe` fail `config check`. The template
+  the entry. `name`/`root_parent`, `name`/`parent_exe` and `systemd_user_unit` fail `config check`. The template
   has no Windows example: `svchost.exe`, for one, hosts per-user services and must not be
   listed.
 

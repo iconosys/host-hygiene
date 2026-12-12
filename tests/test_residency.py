@@ -13,7 +13,7 @@ import psutil
 import pytest
 from conftest import OWNER_ROOT_PASS, cli_json, dead_owner_root, run_cli
 
-from host_hygiene import proof
+from host_hygiene import config, proof
 from host_hygiene.run import run_pass
 
 CHILD_PID = 4_000_000
@@ -145,7 +145,8 @@ def test_given_an_unreadable_process_with_no_entry_then_the_root_is_kept(setup, 
 
     _kept(root, report)
     assert report["details"][0]["detail"] == (
-        f"pid {CHILD_PID} (helper, unreadable); see [package] residency_unreadable_allow"
+        f"pid {CHILD_PID} (helper, unreadable, denied cwd);"
+        " see [package] residency_unreadable_allow"
     )
 
 
@@ -370,7 +371,8 @@ def _helper_of(parent_pid: int, *, started: float = 100.03):
 def _kept_for_the_helper(root, report) -> None:
     _kept(root, report)
     assert report["details"][0]["detail"] == (
-        f"pid {CHILD_PID} (helper, unreadable); see [package] residency_unreadable_allow"
+        f"pid {CHILD_PID} (helper, unreadable, denied cwd);"
+        " see [package] residency_unreadable_allow"
     )
 
 
@@ -435,7 +437,7 @@ def test_given_a_parent_exe_entry_and_a_child_with_another_name_then_the_root_is
 
     _kept(root, report)
     assert report["details"][0]["detail"] == (
-        f"pid {CHILD_PID} (other, unreadable); see [package] residency_unreadable_allow"
+        f"pid {CHILD_PID} (other, unreadable, denied cwd); see [package] residency_unreadable_allow"
     )
 
 
@@ -622,9 +624,190 @@ def test_given_unreadable_processes_then_run_and_status_name_them_with_a_cap(
         "name": "helper0",
         "exe": "unreadable",
         "owner": "same-user",
+        "denied": "cwd",
     }
     assert "residency_unreadable_allow" in cause["hint"]
     assert value["passes"][0]["residency_unknown"] == cause
     assert f"pid {CHILD_PID}\thelper0\tunreadable" in text
     assert "and 5 more" in text
     assert "residency_unreadable_allow" in text
+
+
+def _unit_cgroup(unit: str, *, uid: int | None = None, manager: str | None = None) -> str:
+    uid = _user() if uid is None else uid
+    manager = f"user@{uid}.service" if manager is None else manager
+    return f"0::/user.slice/user-{uid}.slice/{manager}/app.slice/{unit}\n"
+
+
+def _unit_entry(unit: str) -> str:
+    return f'[{{ systemd_user_unit = "{unit}" }}]'
+
+
+@LINUX_ONLY
+def test_given_a_process_in_the_declared_user_unit_then_the_root_is_reaped(
+    setup, children, source, monkeypatch
+):
+    source(_child(), _parent())
+    text = _unit_cgroup("airflow-scheduler.service")
+    monkeypatch.setattr(proof, "CGROUP_READER", lambda pid: text)
+
+    root, report = _run(setup, children, _unit_entry("airflow-scheduler.service"))
+
+    assert not root.exists()
+    assert report["reclaimed"] == 1
+
+
+@LINUX_ONLY
+@pytest.mark.parametrize(
+    "text",
+    [
+        _unit_cgroup("other.service"),
+        _unit_cgroup("airflow-scheduler.service.d"),
+        _unit_cgroup("airflow-scheduler.service", uid=_user() + 1),
+        _unit_cgroup("airflow-scheduler.service", manager="user@0.service"),
+        "0::/system.slice/airflow-scheduler.service\n",
+        "12:cpu:/user.slice/x\n",
+        "",
+    ],
+)
+def test_given_a_cgroup_outside_the_declared_unit_then_the_root_is_kept(
+    setup, children, source, monkeypatch, text
+):
+    source(_child(), _parent())
+    monkeypatch.setattr(proof, "CGROUP_READER", lambda pid: text)
+
+    root, report = _run(setup, children, _unit_entry("airflow-scheduler.service"))
+
+    _kept(root, report)
+
+
+@LINUX_ONLY
+def test_given_an_unreadable_cgroup_then_the_declared_unit_does_not_match(
+    setup, children, source, monkeypatch
+):
+    source(_child(), _parent())
+    monkeypatch.setattr(proof, "CGROUP_READER", lambda pid: None)
+
+    root, report = _run(setup, children, _unit_entry("airflow-scheduler.service"))
+
+    _kept(root, report)
+
+
+@LINUX_ONLY
+@pytest.mark.parametrize(
+    "allow",
+    [
+        '[{ systemd_user_unit = "airflow-scheduler" }]',
+        '[{ systemd_user_unit = "airflow.timer" }]',
+        '[{ systemd_user_unit = "a/b.service" }]',
+        "[{ systemd_user_unit = 1 }]",
+        '[{ systemd_user_unit = "x.service", name = "x" }]',
+    ],
+)
+def test_given_a_malformed_systemd_user_unit_entry_when_checked_then_config_check_refuses_it(
+    setup, capsys, allow
+):
+    setup.write(OWNER_ROOT_PASS, package=f"residency_unreadable_allow = {allow}")
+
+    code, _, err = run_cli(capsys, "config", "check", "--config", str(setup.file))
+
+    assert code == 2
+    assert "residency_unreadable_allow[0]" in err
+
+
+@LINUX_ONLY
+def test_given_a_systemd_user_unit_entry_when_checked_on_linux_then_config_check_accepts_it(
+    setup, capsys
+):
+    setup.write(
+        OWNER_ROOT_PASS,
+        package=f"residency_unreadable_allow = {_unit_entry('airflow-scheduler.service')}",
+    )
+
+    code, _, _ = run_cli(capsys, "config", "check", "--config", str(setup.file))
+
+    assert code == 0
+
+
+_REAL_PYTHON = os.path.realpath(sys.executable)
+
+
+class FdDeniedProcess(FakeProcess):
+    """A non-dumpable process: exe and cwd read, the open files do not."""
+
+    def cwd(self) -> str:
+        return os.sep
+
+
+def _denied(report) -> str:
+    return report["details"][0]["detail"]
+
+
+@POSIX_ONLY
+def test_given_a_process_whose_open_files_are_denied_then_the_refusal_names_that_read(
+    setup, children, source
+):
+    source(FdDeniedProcess(CHILD_PID, "worker", uid=_user(), started=200.0, exe=_REAL_PYTHON))
+
+    root, report = _run(setup, children)
+
+    _kept(root, report)
+    assert f"pid {CHILD_PID} (worker, {_REAL_PYTHON}, denied open_files)" in _denied(report)
+
+
+def test_given_a_process_whose_cwd_is_denied_then_the_refusal_names_the_cwd_read(
+    setup, children, source
+):
+    source(_child())
+
+    root, report = _run(setup, children)
+
+    _kept(root, report)
+    assert f"pid {CHILD_PID} (helper, unreadable, denied cwd)" in _denied(report)
+
+
+@POSIX_ONLY
+def test_given_a_process_with_a_denied_read_then_the_status_cause_names_that_read(
+    setup, children, source
+):
+    source(FdDeniedProcess(CHILD_PID, "worker", uid=_user(), started=200.0, exe=_REAL_PYTHON))
+    setup.write(OWNER_ROOT_PASS)
+    root, owner_process = dead_owner_root(setup, children)
+    children.stop(owner_process)
+
+    result = run_pass(setup.load(), "fast")
+
+    assert root.exists()
+    assert result.residency_unknown["processes"] == [
+        {
+            "pid": CHILD_PID,
+            "name": "worker",
+            "exe": _REAL_PYTHON,
+            "owner": "same-user",
+            "denied": "open_files",
+        }
+    ]
+
+
+def test_given_a_process_whose_owner_is_denied_then_the_refusal_names_the_owner_read(
+    setup, children, source
+):
+    source(FakeProcess(CHILD_PID, "worker", uid=_user(), started=200.0, owner_denied=True))
+
+    root, report = _run(setup, children)
+
+    assert root.exists()
+    assert f"pid {CHILD_PID} (worker, unreadable, denied owner)" in _denied(report)
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_given_a_systemd_user_unit_entry_on_another_os_when_checked_then_config_check_refuses_it(
+    setup, capsys, monkeypatch, platform
+):
+    monkeypatch.setattr(config, "current_platform", lambda: platform)
+    setup.write(OWNER_ROOT_PASS, package=f"residency_unreadable_allow = {_unit_entry('x.service')}")
+
+    code, _, err = run_cli(capsys, "config", "check", "--config", str(setup.file))
+
+    assert code == 2
+    assert "the systemd_user_unit form is Linux only" in err
