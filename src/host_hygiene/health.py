@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from host_hygiene import history, owner, state
+from host_hygiene.classes import chunk_progress_path
 from host_hygiene.config import Config, PassConfig
 from host_hygiene.delete import QUARANTINE_DIR
 
@@ -92,6 +93,7 @@ class StatusReport:
     passes: list[PassStatus] = field(default_factory=list)
     owner_roots: list[dict[str, Any]] = field(default_factory=list)
     quarantine: list[dict[str, Any]] = field(default_factory=list)
+    chunking: list[dict[str, Any]] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     state: str = "scheduled"
 
@@ -116,6 +118,7 @@ class StatusReport:
             "passes": [{**p.as_json(), "healthy": not self._unhealthy(p)} for p in self.passes],
             "owner_roots": self.owner_roots,
             "quarantine": self.quarantine,
+            "chunking": self.chunking,
             "problems": self.problems,
         }
 
@@ -211,6 +214,18 @@ def _owner_roots(config: Config) -> list[dict[str, Any]]:
     return found
 
 
+def _chunking(config: Config) -> list[dict[str, Any]]:
+    found = []
+    for klass in config.classes.values():
+        if klass.kind != "owner-root":
+            continue
+        progress = state.read_json(chunk_progress_path(config, klass.name)).value
+        for path, row in sorted((progress if isinstance(progress, dict) else {}).items()):
+            if isinstance(row, dict) and os.path.lexists(path):
+                found.append({"class": klass.name, "path": path, **row})
+    return found
+
+
 STATE_FILES = ("owner-dead-since.json", "pressure-state.json", state.SCHEDULER_RECORD)
 
 
@@ -263,4 +278,5 @@ def status(config: Config, now: float) -> StatusReport:
         )
     report.owner_roots = _owner_roots(config)
     report.quarantine = _quarantine(config)
+    report.chunking = _chunking(config)
     return report

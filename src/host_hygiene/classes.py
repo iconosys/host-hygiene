@@ -50,6 +50,7 @@ DETAIL_LIMIT = 25
 EVENT_DEADLINE = "event-deadline"
 PASS_DEADLINE = "pass-deadline"
 LARGEST_LIMIT = 5
+CHUNKS_DIR = "chunks"
 
 
 @dataclass
@@ -243,6 +244,7 @@ class ClassReport:
     trim: dict[str, Any] | None = None
     budget: dict[str, Any] | None = None
     nested_scan: dict[str, Any] | None = None
+    chunked: list[dict[str, Any]] | None = None
 
     def record(self, outcome: Outcome) -> None:
         if outcome.action == "planned":
@@ -289,6 +291,7 @@ class ClassReport:
             **({} if self.trim is None else {"trim": self.trim}),
             **({} if self.budget is None else {"budget": self.budget}),
             **({} if self.nested_scan is None else {"nested_scan": self.nested_scan}),
+            **({} if self.chunked is None else {"chunked": self.chunked}),
         }
 
 
@@ -317,6 +320,10 @@ def _is_owner_root(entry: os.DirEntry[str]) -> bool:
 
 def nested_cursor_path(config: Config, name: str) -> Path:
     return config.package.state_dir / "cursors" / "nested" / f"{name}.json"
+
+
+def chunk_progress_path(config: Config, name: str) -> Path:
+    return config.package.state_dir / CHUNKS_DIR / f"{name}.json"
 
 
 def _top_owner_roots(klass: ClassConfig, config: Config) -> list[tuple[Path, os.DirEntry[str]]]:
@@ -828,6 +835,18 @@ class OwnerRootClass:
             **({"cursor": problem} if problem else {}),
         }
 
+    def chunkable(self, candidate: Candidate, kept: ProofResult, ctx: RunContext) -> bool:
+        if kept.reason != proof.OVER_LIMIT or kept.stage not in ("manifest", "flock"):
+            return False
+        _, refusal = _owner_dead_past_grace(candidate.path, self.klass, ctx)
+        return refusal is None
+
+    def chunk_entries(self, ctx: RunContext) -> int:
+        limits = [ctx.config.package.manifest_limit, proof.FLOCK_FILE_LIMIT]
+        if self.klass.chunk_entries is not None:
+            limits.append(self.klass.chunk_entries)
+        return min(limits)
+
     def prove(
         self,
         candidate: Candidate,
@@ -844,6 +863,105 @@ class OwnerRootClass:
             refusal = _nested_owner_proof(where, candidate, self.klass, ctx)
             if refusal is not None:
                 return refusal
+        refusal = _residency_and_flock(
+            where,
+            snapshot or ctx.fresh_snapshot(),
+            residency=True,
+            flock=True,
+            deadline=ctx.deadline,
+        )
+        return refusal or PROVED
+
+
+def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[Path]:
+    try:
+        info = os.lstat(top)
+    except OSError:
+        return
+    stack: list[tuple[str, list[Path] | None]] = [(str(top), None)]
+    while stack:
+        directory, whole = stack.pop()
+        if whole is not None:
+            yield from whole
+            continue
+        try:
+            found = listing(directory, deadline)
+        except OSError:
+            continue
+        if found is None:
+            return
+        whole, split = [], []
+        for entry in sorted(found, key=lambda item: item.name):
+            if entry.name.startswith(RESERVED_PREFIX):
+                continue
+            descends = _descends(entry, info)
+            if descends is None:
+                continue
+            if descends and tree_entries(Path(entry.path), limit - 1, deadline) is None:
+                if past(deadline):
+                    return
+                split.append(entry.path)
+                continue
+            whole.append(Path(entry.path))
+        stack.append((directory, whole))
+        stack.extend((path, None) for path in reversed(split))
+
+
+def entries_left(path: Path, deadline: float | None) -> int | None:
+    try:
+        top = os.lstat(path)
+    except OSError:
+        return None
+    count = 1
+    stack = [str(path)] if real_dir(top) else []
+    while stack:
+        try:
+            found = listing(stack.pop(), deadline)
+        except OSError:
+            return None
+        if found is None:
+            return None
+        for entry in found:
+            count += 1
+            if _descends(entry, top):
+                stack.append(entry.path)
+    return count
+
+
+class OwnerRootChunks:
+    def __init__(self, engine: OwnerRootClass, owner_root: Path) -> None:
+        self.klass = engine.klass
+        self.name = engine.name
+        self.owner_root = owner_root
+
+    def prove(
+        self,
+        candidate: Candidate,
+        ctx: RunContext,
+        *,
+        path: Path | None = None,
+        snapshot: ResidencySnapshot | None = None,
+    ) -> ProofResult:
+        where = path or candidate.path
+        if candidate.path.name == owner.OWNER_FILE:
+            return refused("owner", "record")
+        _, refusal = _owner_dead_past_grace(self.owner_root, self.klass, ctx)
+        if refusal is not None:
+            return refusal
+        if self.owner_root not in candidate.path.parents:
+            return refused("containment", "outside-owner-root")
+        for above in candidate.path.parents:
+            if above == self.owner_root:
+                break
+            refusal = _leftover_record_proof(str(above), self.klass, ctx)
+            if refusal is not None:
+                return refusal
+        newest = candidate.newest
+        if path is None and newest is not None and ctx.now - newest < self.klass.grace_seconds:
+            return refused("age", "within-grace")
+        refusal = _leftover_owner_proof(where, self.klass, ctx)
+        if refusal is not None:
+            return refusal
         refusal = _residency_and_flock(
             where,
             snapshot or ctx.fresh_snapshot(),

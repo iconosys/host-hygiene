@@ -22,10 +22,14 @@ from host_hygiene.classes import (
     ClassReport,
     DeadSince,
     OwnerProcessClass,
+    OwnerRootChunks,
     OwnerRootClass,
     QuarantinePurge,
     RunContext,
     build,
+    chunk_paths,
+    chunk_progress_path,
+    entries_left,
 )
 from host_hygiene.config import ClassConfig, Config
 from host_hygiene.proof import (
@@ -246,6 +250,7 @@ def _path_class(
     ordered = [str(c.path) for c in found_all]
     done: set[str] = set()
     proved = []
+    chunked: list[Candidate] = []
     for position, found in enumerate(found_all):
         if ctx.expired():
             _deferred(ctx, report, len(found_all) - position)
@@ -256,6 +261,11 @@ def _path_class(
             return _done_prefix(ordered, done, after)
         if proof.proved:
             proved.append(candidate)
+            continue
+        if isinstance(engine, OwnerRootClass) and engine.chunkable(found, proof, ctx):
+            if memory is not None:
+                memory.forget(str(found.path))
+            chunked.append(found)
             continue
         report.record(Outcome(str(found.path), proof, "kept"))
         done.add(str(found.path))
@@ -275,9 +285,82 @@ def _path_class(
             continue
         report.record(_reclaim_one(engine, ctx, candidate, apply))
     if judged.stopped_at is not None:
-        _deferred(ctx, report, len(proved) - judged.stopped_at)
+        _deferred(ctx, report, len(proved) + len(chunked) - judged.stopped_at)
         return _done_prefix(ordered, done, after)
+    if chunked:
+        finished = _chunk_roots(engine, ctx, report, apply, chunked)
+        done.update(finished)
+        if len(finished) < len(chunked):
+            _deferred(ctx, report, len(chunked) - len(finished))
+            return _done_prefix(ordered, done, after)
     return None
+
+
+def _chunk_roots(
+    engine: OwnerRootClass,
+    ctx: RunContext,
+    report: ClassReport,
+    apply: bool,
+    roots: list[Candidate],
+) -> list[str]:
+    limit = engine.chunk_entries(ctx)
+    cap = engine.klass.chunk_max_per_pass
+    taken = 0
+    finished: list[str] = []
+    report.chunked = []
+    for found in sorted(roots, key=lambda c: (-len(c.path.parts), str(c.path))):
+        chunks = OwnerRootChunks(engine, found.path)
+        row = {"path": str(found.path), "chunks_reclaimed": 0, "chunks_kept": 0}
+        report.chunked.append(row)
+        cut = False
+        for path in chunk_paths(found.path, limit, ctx.deadline):
+            if ctx.expired() or (cap is not None and taken >= cap):
+                break
+            taken += 1
+            outcome = _chunk_one(chunks, ctx, apply, Candidate(path, found.root, engine.name))
+            if outcome is None:
+                cut = True
+                break
+            report.record(outcome)
+            row["chunks_kept" if outcome.action in ("kept", "error") else "chunks_reclaimed"] += 1
+        row["entries_left"] = entries_left(found.path, ctx.deadline)
+        if cut or ctx.expired():
+            break
+        finished.append(str(found.path))
+    if not ctx.dry_run:
+        _save_chunk_progress(ctx, engine.name, report.chunked)
+    return finished
+
+
+def _chunk_one(
+    chunks: OwnerRootChunks, ctx: RunContext, apply: bool, found: Candidate
+) -> Outcome | None:
+    candidate, proof = _bound_proof(chunks, ctx, found)
+    if _cut_short(ctx, proof):
+        return None
+    if candidate is None or not proof.proved:
+        return Outcome(str(found.path), proof, "kept")
+    for _, refusal in _Judged(ctx, [candidate], _path_of):
+        if refusal is not None:
+            return Outcome(str(candidate.path), refusal, "kept")
+        return _reclaim_one(chunks, ctx, candidate, apply)
+    return None
+
+
+def _save_chunk_progress(ctx: RunContext, name: str, rows: list[dict[str, Any]]) -> None:
+    path = chunk_progress_path(ctx.config, name)
+    found = state.read_json(path).value
+    progress = {
+        key: value
+        for key, value in (found if isinstance(found, dict) else {}).items()
+        if os.path.lexists(key)
+    }
+    for row in rows:
+        if os.path.lexists(row["path"]):
+            progress[row["path"]] = {**{k: v for k, v in row.items() if k != "path"}, "at": ctx.now}
+        else:
+            progress.pop(row["path"], None)
+    state.write_json(path, progress)
 
 
 def _path_of(candidate: Candidate) -> str:
@@ -387,6 +470,10 @@ class OverLimitMemory:
             self.records[path] = {"key": key, "stage": proof.stage, "limit": limit}
         else:
             self.records.pop(path, None)
+
+    def forget(self, path: str) -> None:
+        self.seen.add(path)
+        self.records.pop(path, None)
 
     def save(self) -> None:
         kept = {
