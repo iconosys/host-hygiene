@@ -14,7 +14,7 @@ from typing import Any
 
 from host_hygiene import classes, health, state
 from host_hygiene.config import Config
-from host_hygiene.run import PassResult, record, run_pass
+from host_hygiene.run import SKIPPED_GATE, PassResult, read_gate, record, run_pass
 from host_hygiene.state import single_flight
 
 SCHEMA = 1
@@ -296,7 +296,7 @@ def _run_due(
                     _defer(config, rest, rest_kind, reason=f"drain-{reason}")
                     results.append({"pass": rest, "outcome": "deferred", "trigger": rest_kind})
             raise
-        if result.outcome != "skipped-busy":
+        if result.outcome not in ("skipped-busy", SKIPPED_GATE):
             _ran(config, name)
         results.append({"pass": name, "outcome": result.outcome, "trigger": kind})
 
@@ -376,12 +376,20 @@ def on_event(
         return TriggerResult("unknown-kind", kind, reason="kind")
     origin = source or path or (f"pid:{pid}" if pid is not None else "none")
     instant = time.time() if now is None else now
+    gate = read_gate(config)
+    gated = gate is not None and gate.defer
     try:
-        ready = classes.record_exit(config, kind=kind, pid=pid, path=path, instant=instant)
+        ready = (
+            None
+            if gated
+            else classes.record_exit(config, kind=kind, pid=pid, path=path, instant=instant)
+        )
         result = _persist(kind, origin, events_root(config), instant, ready)
     except OSError as error:
         return TriggerResult("persist-failed", kind, reason=_errname(error))
-    if not result.acknowledged:
+    if gated:
+        result.reason = SKIPPED_GATE
+    if gated or not result.acknowledged:
         return result
     try:
         budget = config.package.event_budget_seconds

@@ -288,6 +288,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
                 print(f"  {cause.get('hint', '')}")
         for row in report.chunking:
             print(f"chunking\t{row['path']}\tentries_left={row.get('entries_left')}")
+        if report.gate is not None and report.gate["defer"]:
+            gate = report.gate
+            print(f"gate\tdeferred\tverdict={gate['verdict']}\thold={gate['hold']}\tnot walked")
     return report.exit_code
 
 

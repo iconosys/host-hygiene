@@ -54,6 +54,7 @@ PURGE_KINDS = ("owner-root", "age-residue")
 NOTIFY_TIMEOUT_SECONDS = 120.0
 MEMORY_EVENT = "memory-pressure"
 OVER_LIMIT_DIR = "over-limit"
+SKIPPED_GATE = "skipped-gate"
 
 
 def history_root(config: Config) -> Path:
@@ -81,6 +82,7 @@ class PassResult:
     event_deadline: bool = False
     over_budget_notice: dict[str, Any] | None = None
     memory: dict[str, Any] | None = None
+    gate: dict[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -103,6 +105,7 @@ class PassResult:
             "event_deadline": self.event_deadline,
             "over_budget_notice": self.over_budget_notice,
             "memory": self.memory,
+            "gate": self.gate,
         }
 
     @property
@@ -131,6 +134,68 @@ def _samples(config: Config, path: str, now: float) -> list[tuple[float, int, in
                         (float(record["ended"]), volume["bytes_used"], volume["bytes_avail"])
                     )
     return found
+
+
+@dataclass(frozen=True)
+class GateRead:
+    defer: bool
+    exit_code: int | None
+    reason: str
+    verdict: str | None
+    hold: str | None
+    overridden: bool = False
+
+    def as_json(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+def _gate_fields(stdout: str) -> dict[str, str]:
+    try:
+        value = json.loads(stdout)
+    except ValueError:
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in ("verdict", "hold") if isinstance(value.get(key), str)}
+
+
+def _storage_critical(config: Config, now: float) -> bool:
+    previous = _load_pressure_state(config)
+    for volume in config.volumes:
+        tier = policy.classify(
+            measure.read(volume.path),
+            config.pressure.band,
+            policy.VolumeTierState.from_json(previous.get(volume.name)),
+            now,
+        )
+        if tier.tier is policy.Tier.CRITICAL:
+            return True
+    return False
+
+
+def read_gate(config: Config) -> GateRead | None:
+    if not config.gate.command:
+        return None
+    result = process.run_command(config.gate.command, timeout=config.gate.timeout_seconds)
+    code = result.returncode
+    fields = _gate_fields(result.stdout)
+    read = GateRead(
+        code != 0,
+        code,
+        "" if code == 0 else result.reason or f"gate-exit-{code}",
+        fields.get("verdict"),
+        fields.get("hold"),
+    )
+    if read.defer and _storage_critical(config, time.time()):
+        read = dataclasses.replace(read, defer=False, overridden=True)
+    if read.defer or read.overridden:
+        action = "overridden at the critical tier" if read.overridden else "deferred"
+        print(
+            f"host-hygiene: gate {action}: exit={code} reason={read.reason}"
+            f" verdict={read.verdict} hold={read.hold}",
+            file=sys.stderr,
+        )
+    return read
 
 
 @dataclass
@@ -1017,6 +1082,12 @@ def _locked_pass(
     budget: float,
     yielded: tuple[str, frozenset[str]] | None = None,
 ) -> PassResult:
+    gate = read_gate(config)
+    if gate is not None:
+        result.gate = gate.as_json()
+        if gate.defer:
+            result.outcome, result.reason = SKIPPED_GATE, gate.reason
+            return record(config, result)
     commands = deadline if event_bound else budget
     outcome, reason = _pre_run(config, result.trigger, commands, event_bound)
     if outcome == "failing":

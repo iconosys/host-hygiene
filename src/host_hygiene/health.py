@@ -11,6 +11,7 @@ from host_hygiene import history, owner, state
 from host_hygiene.classes import chunk_progress_path
 from host_hygiene.config import Config, PassConfig
 from host_hygiene.delete import QUARANTINE_DIR
+from host_hygiene.run import SKIPPED_GATE, read_gate
 
 SUCCESS = frozenset({"completed", "partial-deferred"})
 FAILING_RUNS = 3
@@ -99,6 +100,7 @@ class StatusReport:
     chunking: list[dict[str, Any]] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     state: str = "scheduled"
+    gate: dict[str, Any] | None = None
 
     def _unhealthy(self, row: PassStatus) -> bool:
         if row.verdict in ("stale", "failing", "unknown"):
@@ -123,6 +125,7 @@ class StatusReport:
             "quarantine": self.quarantine,
             "chunking": self.chunking,
             "problems": self.problems,
+            "gate": self.gate,
         }
 
 
@@ -130,13 +133,15 @@ def _verdict(records: list[dict], interval: float, longest: float, now: float) -
     ran = _counted(records)
     successes = [float(r["ended"]) for r in ran if r.get("outcome") in SUCCESS]
     success = max(successes, default=None)
+    gated = [float(r["ended"]) for r in records if r.get("outcome") == SKIPPED_GATE]
+    fresh = max([*successes, *gated], default=None)
     last = records[-1] if records else None
     recent = ran[-FAILING_RUNS:]
     if len(recent) == FAILING_RUNS and all(r.get("outcome") == "failing" for r in recent):
         verdict = "failing"
-    elif success is None:
+    elif fresh is None:
         verdict = "never"
-    elif now - success > STALE_FACTOR * interval + longest:
+    elif now - fresh > STALE_FACTOR * interval + longest:
         verdict = "stale"
     else:
         verdict = "fresh"
@@ -280,7 +285,10 @@ def status(config: Config, now: float) -> StatusReport:
                 read.records[-1].get("memory") if read.records else None,
             )
         )
-    report.owner_roots = _owner_roots(config)
-    report.quarantine = _quarantine(config)
+    gate = read_gate(config)
+    report.gate = None if gate is None else gate.as_json()
+    if gate is None or not gate.defer:
+        report.owner_roots = _owner_roots(config)
+        report.quarantine = _quarantine(config)
     report.chunking = _chunking(config)
     return report
