@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.14"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.15"
 ```
 
 ## Releasing
@@ -277,16 +277,23 @@ Class kinds:
   pass `failing`. A profile overlay may retune `live_budget_bytes` per host.
   Since 0.2.12 a root whose owner is dead past `grace_seconds`, but which holds more entries
   than `manifest_limit` or the flock probe's 10000-file limit, is reclaimed in chunks rather
-  than kept forever. A chunk is a subtree of at most `chunk_entries` entries, or one file of a
-  directory too large to be one chunk. `chunk_entries` defaults to the smaller of the two
-  limits, and a larger value is cut to it. Chunks go deepest first. Each chunk is bound and
-  proved like any candidate. The root's owner must still read dead past grace. Every owner
+  than kept forever. Since 0.2.15 a chunk is a group of sibling paths: siblings are added in
+  name order while the entry count, counted by the walk that measures each one, stays at or
+  under `chunk_entries`. A sibling too large for a chunk on its own is split into chunks of its
+  own entries. A sibling that is neither a regular file nor a directory, such as a symlink,
+  is a chunk of its own. `chunk_entries` defaults to the smaller of the two limits, and a
+  larger value is cut to it. Chunks go deepest first. Each chunk is bound and proved like any
+  candidate, as one unit: one bind covers every member, and one residency snapshot and one
+  flock probe cover the group. The root's owner must still read dead past grace. Every owner
   record between the root and the chunk, and every one inside the chunk, must read dead past
   grace. No entry in the chunk may be newer than `grace_seconds`. Residency, flock,
   visibility and `delete_veto` apply, and the delete moves the chunk to quarantine and proves
-  it again before it removes anything. A chunk that fails a proof stays, and so does the root
-  with its owner record; the chunk is counted under the class's `refused`, with its path as
-  the row's `target`. A pass proves and reclaims one chunk at a time until its deadline or
+  it again before it removes anything. A chunk that fails a proof stays whole, and so does the
+  root with its owner record: one member that fails a proof keeps every member of its group.
+  The delete moves every member into quarantine before it proves the group again there; a
+  member whose move fails keeps the group, and the members already moved are moved back, or
+  left in quarantine for the purge when the move back fails (`moved_to` names one). The chunk
+  is counted under the class's `refused`, with its first member's path as the row's `target`. A pass proves and reclaims one chunk at a time until its deadline or
   `chunk_max_per_pass` chunks (no cap when unset). A pass the deadline stops is `deferred` and
   the next pass resumes from the pass cursor; removed chunks are not walked again. The root's
   own owner record and other `.host-hygiene*` entries are never a chunk. Once the tree is under

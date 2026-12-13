@@ -8,7 +8,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -813,17 +813,23 @@ def _candidate_files(path: Path, limit: int, deadline: float | None = None) -> l
     return None
 
 
-def flock_state(path: Path, deadline: float | None = None) -> FlockState:
-    try:
-        files = _candidate_files(path, FLOCK_FILE_LIMIT, deadline)
-    except TreeOverLimit:
-        return OVER_LIMIT
-    if files is None:
-        return "unknown"
+def flock_state(paths: Sequence[Path], deadline: float | None = None) -> FlockState:
+    files: list[Path] = []
+    for path in paths:
+        try:
+            found = _candidate_files(path, FLOCK_FILE_LIMIT - len(files), deadline)
+        except TreeOverLimit:
+            return OVER_LIMIT
+        if found is None:
+            return "unknown"
+        files.extend(found)
+        if len(files) > FLOCK_FILE_LIMIT:
+            return OVER_LIMIT
     if sys.platform == "win32":
         return _windows_exclusive_open_state(files)
     import fcntl
 
+    tops = {os.fspath(path) for path in paths}
     for file in files:
         if past(deadline):
             return "unknown"
@@ -835,7 +841,7 @@ def flock_state(path: Path, deadline: float | None = None) -> FlockState:
             return "unknown"
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                if os.fspath(file) == os.fspath(path):
+                if os.fspath(file) in tops:
                     return "unknown"
                 continue
             try:

@@ -316,11 +316,12 @@ def _chunk_roots(
         row = {"path": str(found.path), "chunks_reclaimed": 0, "chunks_kept": 0}
         report.chunked.append(row)
         cut = False
-        for path in chunk_paths(found.path, limit, ctx.deadline):
+        for paths in chunk_paths(found.path, limit, ctx.deadline):
             if ctx.expired() or (cap is not None and taken >= cap):
                 break
             taken += 1
-            outcome = _chunk_one(chunks, ctx, apply, Candidate(path, found.root, engine.name))
+            members = [Candidate(path, found.root, engine.name) for path in paths]
+            outcome = _chunk_one(chunks, ctx, apply, members, limit)
             if outcome is None:
                 cut = True
                 break
@@ -336,18 +337,44 @@ def _chunk_roots(
 
 
 def _chunk_one(
-    chunks: OwnerRootChunks, ctx: RunContext, apply: bool, found: Candidate
+    chunks: OwnerRootChunks, ctx: RunContext, apply: bool, found: list[Candidate], limit: int
 ) -> Outcome | None:
-    candidate, proof = _bound_proof(chunks, ctx, found)
+    target = str(found[0].path)
+    members, proof = _bound_group(chunks, ctx, found, limit)
     if _cut_short(ctx, proof):
         return None
-    if candidate is None or not proof.proved:
-        return Outcome(str(found.path), proof, "kept")
-    for _, refusal in _Judged(ctx, [candidate], _path_of):
+    if members is None or not proof.proved:
+        return Outcome(target, proof, "kept")
+    judged = _Judged(ctx, members, _path_of)
+    for _, refusal in judged:
         if refusal is not None:
-            return Outcome(str(candidate.path), refusal, "kept")
-        return _reclaim_one(chunks, ctx, candidate, apply)
-    return None
+            return Outcome(target, refusal, "kept")
+    if judged.stopped_at is not None:
+        return None
+
+    def reprove(paths: list[Path]) -> ProofResult:
+        return under_visibility(chunks.prove(members, ctx, paths=paths), ctx.visibility)
+
+    return delete.reclaim_group(members, reprove, apply=apply)
+
+
+def _bound_group(
+    chunks: OwnerRootChunks, ctx: RunContext, found: list[Candidate], limit: int
+) -> tuple[list[Candidate] | None, ProofResult]:
+    members: list[Candidate] = []
+    manifest: set[_proof.Identity] = set()
+    for member in found:
+        bound = bind(member, limit=limit, deadline=ctx.deadline)
+        if isinstance(bound, Unbound):
+            return None, dataclasses.replace(refused("manifest", bound.reason), detail=bound.detail)
+        manifest |= bound.manifest
+        if len(manifest) > limit:
+            return None, dataclasses.replace(
+                refused("manifest", OVER_LIMIT), detail=_proof.over_limit_detail("manifest", limit)
+            )
+        members.append(bound)
+    proof = chunks.prove(members, ctx, snapshot=ctx.snapshot())
+    return members, under_visibility(proof, ctx.visibility)
 
 
 def _save_chunk_progress(ctx: RunContext, name: str, rows: list[dict[str, Any]]) -> None:
