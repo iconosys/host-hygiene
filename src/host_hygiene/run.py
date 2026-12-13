@@ -1137,7 +1137,8 @@ def _locked_pass(
     )
     _classes(config, pass_name, ctx, result, yielded)
     skipped = frozenset() if yielded is None else yielded[1]
-    _purge_quarantine(config, pass_name, ctx, result, skipped)
+    if not (result.gate or {}).get("defer"):
+        _purge_quarantine(config, pass_name, ctx, result, skipped)
     _notify_over_budget(config, ctx, result)
     result.event_deadline = event_bound and _any_deferred(result)
     if ctx.unreadable and _residency_unknown(result):

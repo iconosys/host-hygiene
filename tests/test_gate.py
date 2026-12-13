@@ -269,7 +269,7 @@ grace_seconds = 0
 [[class]]
 name = "scratch-two"
 kind = "owner-root"
-roots = ["tmp2"]
+roots = ["tmp"]
 grace_seconds = 0
 
 [[pass]]
@@ -292,7 +292,9 @@ def test_given_a_gate_deferring_after_one_class_when_a_pass_runs_then_it_stops_a
     result = run.run_pass(config, "fast", follow_pressure=False)
 
     assert not root.exists(), "the first class ran under the start-of-pass gate"
-    assert [row["class"] for row in result.classes] == ["scratch", "scratch-two"]
+    assert [row["class"] for row in result.classes] == ["scratch", "scratch-two"], (
+        "neither the deferred class nor the quarantine purge walked"
+    )
     assert result.classes[1]["status"] == "deferred"
     assert result.outcome == "partial-deferred"
     assert result.reason == "gate-between-classes:gate-exit-3"
