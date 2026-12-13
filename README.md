@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.16"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.17"
 ```
 
 ## Releasing
@@ -282,7 +282,10 @@ Class kinds:
   name order while the entry count, counted by the walk that measures each one, stays at or
   under `chunk_entries`. A sibling too large for a chunk on its own is split into chunks of its
   own entries. A sibling that is neither a regular file nor a directory, such as a symlink,
-  is a chunk of its own. `chunk_entries` defaults to the smaller of the two limits, and a
+  a FIFO or a socket, is never a chunk of its own (since 0.2.17): it goes with its parent
+  directory once that directory fits in a chunk, where the flock probe skips it and no
+  delete follows it. A directory holding more such entries than `chunk_entries` stays over
+  the limit. `chunk_entries` defaults to the smaller of the two limits, and a
   larger value is cut to it. Chunks go deepest first. Each chunk is bound and proved like any
   candidate, as one unit: one bind covers every member, and one residency snapshot and one
   flock probe cover the group. The root's owner must still read dead past grace. Every owner
