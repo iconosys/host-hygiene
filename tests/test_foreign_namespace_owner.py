@@ -15,7 +15,8 @@ from conftest import OWNER_ROOT_PASS
 from host_hygiene import owner, proof, pytest_plugin
 from host_hygiene.run import run_pass
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs")
+if not sys.platform.startswith("linux"):
+    pytest.skip("Linux procfs", allow_module_level=True)
 
 BOOT = "7015234c-5fb1-4c17-b870-e5e379e466c1"
 SANDBOX_NS = "pid:[4026532542]"
