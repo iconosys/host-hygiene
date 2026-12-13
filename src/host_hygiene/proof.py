@@ -500,7 +500,7 @@ def _target_path(target: str) -> str | None:
     return target.removesuffix(" (deleted)")
 
 
-def _privileged_run(argv: list[str]) -> bytes | None:
+def _privileged_run(argv: list[str]) -> tuple[bytes, bool]:
     try:
         done = subprocess.run(
             [*PRIVILEGED_PREFIX, *argv],
@@ -509,16 +509,23 @@ def _privileged_run(argv: list[str]) -> bytes | None:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout
+        return b"", False
+    return done.stdout, done.returncode == 0
 
 
 def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
     roots = [f"/proc/{pid}/{leaf}" for pid in pids for leaf in ("cwd", "fd")]
-    out = _privileged_run([_FIND, *roots, "-maxdepth", "1", "-type", "l", "-printf", "%p\\0%l\\0"])
+    out, clean = _privileged_run(
+        [_FIND, *roots, "-maxdepth", "1", "-type", "l", "-printf", "%p\\0%l\\0"]
+    )
+    if not clean:
+        if len(pids) == 1:
+            return {}
+        merged: dict[int, list[str]] = {}
+        for pid in pids:
+            merged.update(_privileged_links([pid]))
+        return merged
     found: dict[int, list[str]] = {}
-    if not out:
-        return found
     fields = out.split(b"\0")
     for raw, target in zip(fields[0::2], fields[1::2], strict=False):
         parts = raw.decode("utf-8", "replace").split("/")
@@ -536,8 +543,8 @@ def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
 
 
 def _privileged_maps(pid: int) -> list[str] | None:
-    out = _privileged_run([_CAT, "--", f"/proc/{pid}/maps"])
-    if not out:
+    out, clean = _privileged_run([_CAT, "--", f"/proc/{pid}/maps"])
+    if not clean or not out:
         return None
     paths = []
     for line in out.decode("utf-8", "replace").splitlines():
@@ -549,8 +556,8 @@ def _privileged_maps(pid: int) -> list[str] | None:
 
 def _privileged_linux(pids: list[int]) -> dict[int, list[str]]:
     """The cwd, open files and mapped files of *pids* read through ``sudo -n`` with two fixed
-    read-only commands under ``/proc/<pid>``. A pid is answered only when its cwd and its maps
-    were both read; any other stays unreadable."""
+    read-only commands under ``/proc/<pid>``. A pid is answered only when its cwd and fd listing
+    (one clean find) and its maps were all read; any other stays unreadable."""
     answered: dict[int, list[str]] = {}
     for start in range(0, len(pids), PRIVILEGED_CHUNK):
         chunk = pids[start : start + PRIVILEGED_CHUNK]
