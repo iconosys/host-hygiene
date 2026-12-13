@@ -262,6 +262,8 @@ class ClassReport:
         if outcome.action == "planned":
             self.would_remove += 1
             self.plan.append(outcome.target)
+        elif outcome.action == "deferred":
+            self.deferred += 1
         elif outcome.reclaimed:
             self.reclaimed += 1
             self.bytes_freed += outcome.bytes_freed
@@ -853,7 +855,8 @@ class OwnerRootClass:
     def chunk_refusal(
         self, candidate: Candidate, kept: ProofResult, ctx: RunContext
     ) -> ProofResult | None:
-        if kept.reason != proof.OVER_LIMIT or kept.stage not in ("manifest", "flock"):
+        over = kept.reason == proof.OVER_LIMIT and kept.stage in ("manifest", "flock")
+        if not over and kept.reason != proof.CUT_SHORT:
             return kept
         _, refusal = _owner_dead_past_grace(candidate.path, self.klass, ctx)
         if refusal is not None and refusal.reason in ("alive", "within-grace"):

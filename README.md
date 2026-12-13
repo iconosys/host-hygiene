@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.20"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.21"
 ```
 
 ## Releasing
@@ -503,8 +503,16 @@ the newest-mtime walk of an age proof, the flock walk, the nested-owner walk and
 quarantine purge walk. Each walk checks the deadline before every entry, and reads a large
 directory listing in pieces so one listing cannot hold it past the deadline. A candidate whose
 proof is refused once the deadline has passed is deferred, not kept: it is not counted under
-`refused`, the class is `deferred`, and the next pass proves it again. A re-proof inside a
-delete that the deadline stops reads `flock/unknown`, so the candidate is moved back and kept.
+`refused`, and the class is `deferred`. Since 0.2.21 the pass lists that candidate with action
+`deferred`, the stage its proof stopped in and the reason `pass-deadline` (`event-deadline` on an
+event pass), and the over-limit memory records it by device and inode. A later pass does not
+walk it whole again, so one slow candidate cannot hold back the ones after it. A dead owner
+root goes to chunked reclaim, as a root over a limit does, and the record is dropped once a
+pass has reclaimed every chunk left in it; a root whose owner is alive or within grace is kept as `budget/cut-short`.
+Any other candidate is listed as `deferred` with `budget/cut-short` for one pass and proved
+whole again on the pass after. Nothing is reclaimed on a proof the deadline cut short. A
+re-proof inside a delete that the deadline stops moves the candidate back, and since 0.2.21 it
+is listed and remembered the same way, with the stage its re-proof stopped in.
 Before 0.2.5 a walk ran to
 its entry bound however long that took; on a Linux host under heavy I/O one nested owner-root
 scan took 106 s and one manifest walk 239 s, and the pass overran its 240 s budget by 108 s.

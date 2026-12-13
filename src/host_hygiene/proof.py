@@ -29,6 +29,7 @@ _DENIED = frozenset({errno.EACCES, errno.EPERM})
 Residency = Literal["none", "resident", "unknown"]
 FlockState = Literal["none", "held", "unknown", "over-limit"]
 OVER_LIMIT = "over-limit"
+CUT_SHORT = "cut-short"
 
 
 class SharingViolation(PermissionError):
@@ -246,7 +247,7 @@ def bind(
 class Outcome:
     target: str
     proof: ProofResult
-    action: Literal["removed", "planned", "kept", "terminated", "killed", "error"]
+    action: Literal["removed", "planned", "kept", "deferred", "terminated", "killed", "error"]
     inodes: int = 0
     bytes_freed: int = 0
     moved_to: str | None = None
