@@ -166,5 +166,7 @@ def test_given_a_record_without_a_boot_id_written_in_this_boot_then_it_stays_unk
 
 def test_given_a_record_with_a_pid_namespace_then_the_legacy_scan_is_not_used(proc):
     record = _record(pid_ns="pid:[4026532999]")
+    (proc.root / "4242" / "ns").mkdir()
+    os.symlink(record.pid_ns, proc.root / "4242" / "ns" / "pid")
 
     assert owner.liveness(record) is owner.Liveness.UNKNOWN

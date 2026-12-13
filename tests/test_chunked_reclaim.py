@@ -312,7 +312,7 @@ def test_given_a_live_or_unknown_owner_over_the_limit_when_passes_run_then_nothi
     before = _entries(root)
 
     alive = _report(run_pass(setup.load(), "fast"))
-    monkeypatch.setattr(owner, "liveness", lambda record: owner.Liveness.UNKNOWN)
+    monkeypatch.setattr(owner, "liveness", lambda record, privileged=False: owner.Liveness.UNKNOWN)
     unknown = _report(run_pass(setup.load(), "fast"))
 
     assert alive["refused"] == {"manifest/over-limit": 1}

@@ -183,6 +183,7 @@ def _quarantine(config: Config) -> list[dict[str, Any]]:
 
 
 def _owner_roots(config: Config) -> list[dict[str, Any]]:
+    privileged = config.package.privileged_residency_read
     seen = set()
     found = []
     for klass in config.classes.values():
@@ -206,7 +207,7 @@ def _owner_roots(config: Config) -> list[dict[str, Any]]:
                         "path": entry.path,
                         "label": record.label,
                         "pid": record.pid,
-                        "liveness": owner.liveness(record).value,
+                        "liveness": owner.liveness(record, privileged=privileged).value,
                         "bytes": _tree_bytes(Path(entry.path)),
                     }
                 )

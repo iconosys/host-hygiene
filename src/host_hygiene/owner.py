@@ -17,7 +17,7 @@ from typing import Literal
 
 import psutil
 
-from host_hygiene import state
+from host_hygiene import proof, state
 from host_hygiene.proof import is_reparse, real_dir
 
 SCHEMA = 2
@@ -245,7 +245,46 @@ def _legacy_liveness(record: OwnerRecord, current_boot: str | None) -> Liveness:
     return Liveness.DEAD if _no_process_holds(record.start_token) else Liveness.UNKNOWN
 
 
-def liveness(record: OwnerRecord) -> Liveness:
+def _no_process_in(namespace: str, privileged: bool) -> bool:
+    try:
+        names = os.listdir(PROC_ROOT)
+    except OSError:
+        return False
+    pids = [int(name) for name in names if name.isdigit()]
+    if not pids:
+        return False
+    unread = []
+    for pid in pids:
+        try:
+            found = os.readlink(PROC_ROOT / str(pid) / "ns" / "pid")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            unread.append(pid)
+            continue
+        if found == namespace:
+            return False
+    if not unread:
+        return True
+    if not privileged:
+        return False
+    read = proof.privileged_pid_namespaces(unread)
+    return all(pid in read and read[pid] != namespace for pid in unread)
+
+
+def _foreign_liveness(
+    record: OwnerRecord, namespace: str, current_boot: str | None, privileged: bool
+) -> Liveness:
+    if current_boot is None or record.boot_id != current_boot:
+        return Liveness.UNKNOWN
+    if pid_namespace() != INIT_PID_NS or not _proc_hides_nothing():
+        return Liveness.UNKNOWN
+    if not _no_process_in(namespace, privileged):
+        return Liveness.UNKNOWN
+    return Liveness.DEAD
+
+
+def liveness(record: OwnerRecord, *, privileged: bool = False) -> Liveness:
     current_boot = boot_id()
     if record.boot_id and current_boot and record.boot_id != current_boot:
         return Liveness.DEAD
@@ -253,8 +292,10 @@ def liveness(record: OwnerRecord) -> Liveness:
         if record.pid_ns is None:
             return _legacy_liveness(record, current_boot)
         current_ns = pid_namespace()
-        if current_ns is None or record.pid_ns != current_ns:
+        if current_ns is None:
             return Liveness.UNKNOWN
+        if record.pid_ns != current_ns:
+            return _foreign_liveness(record, record.pid_ns, current_boot, privileged)
     found = probe(record.pid)
     if found.state is not Liveness.ALIVE:
         return found.state
