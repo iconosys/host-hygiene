@@ -109,6 +109,7 @@ PASS_KEYS = {
     "time_budget_seconds",
     "yield_to",
     "start_when_fresh",
+    "event_min_gap_seconds",
 }
 CLASS_KEYS = {
     "owner-root": {
@@ -299,6 +300,7 @@ class PassConfig:
     time_budget_seconds: float = 300.0
     yield_to: tuple[str, ...] = ()
     start_when_fresh: bool | None = None
+    event_min_gap_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -361,6 +363,7 @@ class Config:
                     "on": list(item.on),
                     "yield_to": list(item.yield_to),
                     "start_when_fresh": item.start_when_fresh,
+                    "event_min_gap_seconds": item.event_min_gap_seconds,
                 }
                 for name, item in self.passes.items()
             },
@@ -977,7 +980,10 @@ def _pass(check: _Checker, raw: dict[str, Any], classes: list[str]) -> PassConfi
     if fresh is not None and not isinstance(fresh, bool):
         check.add(f"{where}: start_when_fresh must be true or false")
         fresh = None
-    return PassConfig(name, tuple(expanded), every, tuple(events), budget, tuple(yields), fresh)
+    gap = _seconds(check, raw, "event_min_gap_seconds", 0.0, where, zero=True)
+    return PassConfig(
+        name, tuple(expanded), every, tuple(events), budget, tuple(yields), fresh, gap
+    )
 
 
 def parse(document: dict[str, Any], *, source: Path | None, profile: str | None) -> Config:

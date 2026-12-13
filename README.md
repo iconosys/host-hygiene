@@ -189,6 +189,8 @@ time_budget_seconds = 300   # when it runs out the rest is deferred and resumed 
 yield_to = []               # skip the yielding classes while any of these passes runs
 start_when_fresh = true     # false: install and deferred starts wait out every_seconds;
                             # the default is false for a pass another pass yields to
+event_min_gap_seconds = 0     # >0: an exit event inside this many seconds of the
+                            # pass's last success records skipped-recent and walks nothing
 
 [profile.example-host]      # an overlay selected with --profile
 platform = "linux"          # linux | macos | windows
@@ -580,6 +582,16 @@ or a `daemon-reload` a stale pass still runs within minutes and a fresh one skip
 The window leaves out the longest a unit may run because the timer's interval counts from
 the start of the last run, so the regular tick after a run that used its whole budget still
 runs. A `run --pass` without `--scheduled` always runs.
+
+A pass with `event_min_gap_seconds` above 0 is not walked by an exit-style event
+(`session-end`, `agent-end`, `pytest-end`, `worktree-removed`, `cx-end` or a custom kind)
+whose arrival falls within that many seconds of the pass's last success (since 0.2.21). The
+event result lists the pass as `skipped-recent`, and one history record with that outcome and
+a reason naming the age and the gap is written, so a skip is never silent. `install`,
+`pressure`, `low-disk`, `memory-pressure` and `manual` events, deferred reruns and every
+`run --pass`, the scheduled timer run included, ignore the gap. The default 0 keeps every
+event walking. On a busy host, where agents and sessions end every few seconds, a gap of one
+`every_seconds` caps the event walks at about one per timer interval.
 
 ## Schedulers
 
