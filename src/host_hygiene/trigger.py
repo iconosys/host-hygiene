@@ -27,6 +27,10 @@ INSTALL = "install"
 HOOK_DUE = "hook-due"
 DEFERRED = "deferred"
 FRESH_HELD = (INSTALL, DEFERRED)
+SKIPPED_RECENT = "skipped-recent"
+GAP_EXEMPT = frozenset(
+    {INSTALL, DEFERRED, HOOK_DUE, "pressure", "low-disk", "memory-pressure", "manual"}
+)
 
 EXIT_OK = 0
 EXIT_NOT_QUEUED = 1
@@ -267,6 +271,18 @@ def _fresh(config: Config, name: str, kind: str) -> bool:
     return not health.overdue(config, item, time.time())
 
 
+def _recent(config: Config, name: str, kind: str, now: float) -> float | None:
+    """Seconds since *name* last succeeded when an exit-style event lands inside the pass's
+    event_min_gap_seconds, so the walk is left to the run that just finished."""
+    gap = config.passes[name].event_min_gap_seconds
+    if gap <= 0 or kind in GAP_EXEMPT:
+        return None
+    success = health.last_success(config, name)
+    if success is None or now - success >= gap:
+        return None
+    return now - success
+
+
 def _run_due(
     config: Config, due: list[tuple[str, str]], ran: set[str], deadline: float, results: list
 ) -> None:
@@ -277,6 +293,17 @@ def _run_due(
         if _fresh(config, name, kind):
             _ran(config, name)
             results.append({"pass": name, "outcome": "skipped-fresh", "trigger": kind})
+            continue
+        since = _recent(config, name, kind, time.time())
+        if since is not None:
+            gap = config.passes[name].event_min_gap_seconds
+            reason = f"last success {since:.0f}s ago, inside the {gap:.0f}s event gap"
+            record(
+                config, PassResult(name, SKIPPED_RECENT, kind, False, time.time(), reason=reason)
+            )
+            results.append(
+                {"pass": name, "outcome": SKIPPED_RECENT, "trigger": kind, "reason": reason}
+            )
             continue
         if time.monotonic() >= deadline:
             _defer(config, name, kind)

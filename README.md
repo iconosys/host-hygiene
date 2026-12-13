@@ -189,6 +189,8 @@ time_budget_seconds = 300   # when it runs out the rest is deferred and resumed 
 yield_to = []               # skip the yielding classes while any of these passes runs
 start_when_fresh = true     # false: install and deferred starts wait out every_seconds;
                             # the default is false for a pass another pass yields to
+event_min_gap_seconds = 0     # >0: an exit event inside this many seconds of the
+                            # pass's last success records skipped-recent and walks nothing
 
 [profile.example-host]      # an overlay selected with --profile
 platform = "linux"          # linux | macos | windows
@@ -484,6 +486,12 @@ One reading overrides a deferring gate: when a `[[volume]]`'s free-space reading
 statvfs read as Pressure, no walk) puts it at the `critical` tier, the pass runs anyway, and its
 `gate` object and the stderr line record `overridden`.
 
+A pass with more than one class runs the gate again before each class after the first (new in
+0.2.21), so a hold set while a pass is walking stops it at the next class boundary instead of
+letting it walk to its time budget. A defer there records the pass `partial-deferred` with the
+reason `gate-between-classes:<gate reason>`, the classes it did not start as `deferred`, skips the
+quarantine purge, and leaves the cursor at the first of them, so the next pass resumes there.
+
 `event KIND` runs the gate before it reads any owner root. When the gate defers, the event is
 still queued for the next pass to drain, no pass runs, and the result's `reason` is
 `skipped-gate`. A pass already queued as deferred stays queued after a `skipped-gate` run.
@@ -588,6 +596,16 @@ or a `daemon-reload` a stale pass still runs within minutes and a fresh one skip
 The window leaves out the longest a unit may run because the timer's interval counts from
 the start of the last run, so the regular tick after a run that used its whole budget still
 runs. A `run --pass` without `--scheduled` always runs.
+
+A pass with `event_min_gap_seconds` above 0 is not walked by an exit-style event
+(`session-end`, `agent-end`, `pytest-end`, `worktree-removed`, `cx-end` or a custom kind)
+whose arrival falls within that many seconds of the pass's last success (since 0.2.21). The
+event result lists the pass as `skipped-recent`, and one history record with that outcome and
+a reason naming the age and the gap is written, so a skip is never silent. `install`,
+`pressure`, `low-disk`, `memory-pressure` and `manual` events, deferred reruns and every
+`run --pass`, the scheduled timer run included, ignore the gap. The default 0 keeps every
+event walking. On a busy host, where agents and sessions end every few seconds, a gap of one
+`every_seconds` caps the event walks at about one per timer interval.
 
 ## Schedulers
 
