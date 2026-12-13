@@ -12,7 +12,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -634,7 +634,7 @@ class QuarantinePurge:
         if refusal is not None:
             return refusal
         refusal = _residency_and_flock(
-            where,
+            [where],
             snapshot or ctx.fresh_snapshot(),
             residency=True,
             flock=True,
@@ -664,14 +664,14 @@ def _unreadable_detail(found) -> str:
 
 
 def _residency_and_flock(
-    path: Path,
+    paths: Sequence[Path],
     snapshot: ResidencySnapshot,
     *,
     residency: bool,
     flock: bool,
     deadline: float | None = None,
 ) -> ProofResult | None:
-    if residency:
+    for path in paths if residency else ():
         found = snapshot.residents(path)
         if found.state == "resident":
             return refused("residency", "resident")
@@ -679,7 +679,7 @@ def _residency_and_flock(
             reason = refused("residency", found.reason or "unknown")
             return dataclasses.replace(reason, detail=_unreadable_detail(found))
     if flock:
-        state = flock_state(path, deadline)
+        state = flock_state(paths, deadline)
         if state == "held":
             return refused("flock", "held")
         if state == proof.OVER_LIMIT:
@@ -879,7 +879,7 @@ class OwnerRootClass:
             if refusal is not None:
                 return refusal
         refusal = _residency_and_flock(
-            where,
+            [where],
             snapshot or ctx.fresh_snapshot(),
             residency=True,
             flock=True,
@@ -888,16 +888,16 @@ class OwnerRootClass:
         return refusal or PROVED
 
 
-def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[Path]:
+def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[list[Path]]:
     try:
         info = os.lstat(top)
     except OSError:
         return
-    stack: list[tuple[str, list[Path] | None]] = [(str(top), None)]
+    stack: list[tuple[str, list[list[Path]] | None]] = [(str(top), None)]
     while stack:
-        directory, whole = stack.pop()
-        if whole is not None:
-            yield from whole
+        directory, groups = stack.pop()
+        if groups is not None:
+            yield from groups
             continue
         try:
             found = listing(directory, deadline)
@@ -905,21 +905,41 @@ def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[Path]
             continue
         if found is None:
             return
-        whole, split = [], []
+        groups, group, count, split = [], [], 0, []
         for entry in sorted(found, key=lambda item: item.name):
             if entry.name.startswith(RESERVED_PREFIX):
                 continue
             descends = _descends(entry, info)
             if descends is None:
                 continue
-            if descends and tree_entries(Path(entry.path), limit - 1, deadline) is None:
-                if past(deadline):
-                    return
-                split.append(entry.path)
+            size = 1
+            if descends:
+                inside = tree_entries(Path(entry.path), limit - 1, deadline)
+                if inside is None:
+                    if past(deadline):
+                        return
+                    split.append(entry.path)
+                    continue
+                size += len(inside)
+            elif not _regular(entry):
+                groups.append([Path(entry.path)])
                 continue
-            whole.append(Path(entry.path))
-        stack.append((directory, whole))
+            if group and count + size > limit:
+                groups.append(group)
+                group, count = [], 0
+            group.append(Path(entry.path))
+            count += size
+        if group:
+            groups.append(group)
+        stack.append((directory, groups))
         stack.extend((path, None) for path in reversed(split))
+
+
+def _regular(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_file(follow_symlinks=False)
+    except OSError:
+        return False
 
 
 def entries_left(path: Path, deadline: float | None) -> int | None:
@@ -951,34 +971,39 @@ class OwnerRootChunks:
 
     def prove(
         self,
-        candidate: Candidate,
+        members: Sequence[Candidate],
         ctx: RunContext,
         *,
-        path: Path | None = None,
+        paths: Sequence[Path] | None = None,
         snapshot: ResidencySnapshot | None = None,
     ) -> ProofResult:
-        where = path or candidate.path
-        if candidate.path.name == owner.OWNER_FILE:
+        wheres = list(paths) if paths is not None else [m.path for m in members]
+        if any(m.path.name == owner.OWNER_FILE for m in members):
             return refused("owner", "record")
         _, refusal = _owner_dead_past_grace(self.owner_root, self.klass, ctx)
         if refusal is not None:
             return refusal
-        if self.owner_root not in candidate.path.parents:
+        if any(self.owner_root not in m.path.parents for m in members):
             return refused("containment", "outside-owner-root")
-        for above in candidate.path.parents:
-            if above == self.owner_root:
-                break
+        between = {
+            above
+            for m in members
+            for above in itertools.takewhile(lambda p: p != self.owner_root, m.path.parents)
+        }
+        for above in sorted(between, key=lambda p: (-len(p.parts), str(p))):
             refusal = _leftover_record_proof(str(above), self.klass, ctx)
             if refusal is not None:
                 return refusal
-        newest = candidate.newest
-        if path is None and newest is not None and ctx.now - newest < self.klass.grace_seconds:
+        if paths is None and any(
+            m.newest is not None and ctx.now - m.newest < self.klass.grace_seconds for m in members
+        ):
             return refused("age", "within-grace")
-        refusal = _leftover_owner_proof(where, self.klass, ctx)
-        if refusal is not None:
-            return refusal
+        for where in wheres:
+            refusal = _leftover_owner_proof(where, self.klass, ctx)
+            if refusal is not None:
+                return refusal
         refusal = _residency_and_flock(
-            where,
+            wheres,
             snapshot or ctx.fresh_snapshot(),
             residency=True,
             flock=True,
@@ -1166,7 +1191,7 @@ class AgeResidueClass:
             if ctx.now - newest < floor:
                 return refused("age", "too-young")
         refusal = _residency_and_flock(
-            where,
+            [where],
             snapshot or ctx.fresh_snapshot(),
             residency="not-resident" in self.klass.require,
             flock="no-flock" in self.klass.require,

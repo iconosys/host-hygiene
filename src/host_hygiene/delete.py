@@ -728,70 +728,91 @@ def reclaim(
     *,
     apply: bool,
 ) -> Outcome:
-    target = str(candidate.path)
-    if not candidate.bound:
+    return reclaim_group([candidate], lambda paths: reprove(paths[0]), apply=apply)
+
+
+def reclaim_group(
+    members: Sequence[Candidate],
+    reprove: Callable[[list[Path]], ProofResult],
+    *,
+    apply: bool,
+) -> Outcome:
+    first = members[0]
+    target = str(first.path)
+    if not all(member.bound for member in members):
         return _kept(target, "identity", "unbound")
-    contained = check_containment(candidate.path, candidate.root)
-    if not contained.ok:
-        return _kept(target, "containment", contained.reason)
+    if any(m.root != first.root or m.path.parent != first.path.parent for m in members):
+        return _kept(target, "containment", "not-siblings")
+    for member in members:
+        contained = check_containment(member.path, member.root)
+        if not contained.ok:
+            return _kept(target, "containment", contained.reason)
     if not apply:
-        proof = reprove(candidate.path)
+        proof = reprove([member.path for member in members])
         return Outcome(target, proof, "planned" if proof.proved else "kept")
     tree = _FdTree() if _dir_fd_supported() else _PathTree()
-    name = candidate.path.name
-    qname = uuid.uuid4().hex
-    real_root = os.path.realpath(candidate.root)
+    real_root = os.path.realpath(first.root)
     parent = root = quarantine = holder = None
-    grant = _RootGrant()
+    grants = [_RootGrant() for _ in members]
     removing = False
     try:
-        parent = tree.open_path(str(candidate.path.parent))
-        if tree.ref_identity(parent) != candidate.parent_identity:
-            return _kept(target, "identity", CHANGED)
-        if tree.identity(parent, name) != candidate.identity:
-            return _kept(target, "identity", CHANGED)
+        parent = tree.open_path(str(first.path.parent))
+        for member in members:
+            if tree.ref_identity(parent) != member.parent_identity:
+                return _kept(target, "identity", CHANGED)
+            if tree.identity(parent, member.path.name) != member.identity:
+                return _kept(target, "identity", CHANGED)
         root = tree.open_path(real_root)
         if tree.ref_identity(root) != contained.identity:
             return _kept(target, "identity", CHANGED)
         quarantine, quarantined = _open_quarantine(tree, root, contained.device)
         holder, hname, held = tree.isolation(quarantine, HOLDER_PREFIX)
         chain = ((root, QUARANTINE_DIR, quarantined), (quarantine, hname, held))
-        back = _Back(tree, holder, qname, parent, candidate, name, target)
-        try:
-            kept = _move_to_holder(back, held, chain, grant, contained.device)
-        except _MoveRefused as refusal:
-            _drop_holder(tree, quarantine, hname, held)
-            return _kept(target, "quarantine", refusal.reason, refusal.detail)
-        except PermissionError as error:
-            _drop_holder(tree, quarantine, hname, held)
-            return _kept(target, "quarantine", RENAME_DENIED, _location_detail(error))
-        except (_Changed, FileNotFoundError):
-            _drop_holder(tree, quarantine, hname, held)
-            raise
-        if kept is not None:
-            return kept
-        moved = Path(real_root) / QUARANTINE_DIR / hname / qname
-        if tree.identity(holder, qname) != candidate.identity:
-            return Outcome(str(moved), refused("identity", CHANGED), "kept")
-        proof = _reprove_held(tree, holder, qname, candidate, moved, reprove)
-        if not proof.proved:
+        backs = [
+            _Back(tree, holder, uuid.uuid4().hex, parent, member, member.path.name, target)
+            for member in members
+        ]
+        for position, (back, grant) in enumerate(zip(backs, grants, strict=True)):
             try:
-                _restore(tree, holder, qname, parent, candidate, name)
+                kept = _move_to_holder(back, held, chain, grant, contained.device)
             except _MoveRefused as refusal:
-                location = _held_location(tree, holder, held, qname)
-                return _kept(target, "quarantine", refusal.reason, refusal.detail, location)
+                kept = _kept(target, "quarantine", refusal.reason, refusal.detail)
+            except PermissionError as error:
+                kept = _kept(target, "quarantine", RENAME_DENIED, _location_detail(error))
             except _Changed as change:
-                location = _held_location(tree, holder, held, qname)
-                return _kept(target, "identity", change.reason, moved_to=location)
-            _drop_holder(tree, quarantine, hname, held)
-            return Outcome(target, proof, "kept")
-        if tree.identity(holder, qname) != candidate.identity:
-            return Outcome(str(moved), refused("identity", CHANGED), "kept")
+                kept = _kept(target, "identity", change.reason)
+            except FileNotFoundError:
+                kept = _kept(target, "identity", "vanished")
+            except OSError as error:
+                reason = f"os-{getattr(error, 'winerror', None) or error.errno}"
+                kept = Outcome(target, ProofResult(Verdict.ERROR, "remove", reason), "error")
+            else:
+                if kept is not None:
+                    return _first_left([kept, *_back_all(backs[:position], tree, held)])
+                continue
+            return _undo(backs[:position], tree, quarantine, hname, held, kept)
+        moved = [Path(real_root) / QUARANTINE_DIR / hname / back.qname for back in backs]
+        for back, path in zip(backs, moved, strict=True):
+            if tree.identity(holder, back.qname) != back.candidate.identity:
+                return Outcome(str(path), refused("identity", CHANGED), "kept")
+        proof = _reprove_held(tree, holder, backs, moved, reprove)
+        if not proof.proved:
+            return _undo(backs, tree, quarantine, hname, held, Outcome(target, proof, "kept"))
+        for back, path in zip(backs, moved, strict=True):
+            if tree.identity(holder, back.qname) != back.candidate.identity:
+                return Outcome(str(path), refused("identity", CHANGED), "kept")
         if not _holder_intact(tree, chain):
-            return back.run(lambda: _held_location(tree, holder, held, qname))
-        inodes = _verify(tree, holder, qname, candidate.manifest, contained.device)
+            return _first_left(_back_all(backs, tree, held))
+        inodes = sum(
+            [
+                _verify(tree, holder, back.qname, back.candidate.manifest, contained.device)
+                for back in backs
+            ]
+        )
         removing = True
-        freed = _remove(tree, holder, qname, candidate.manifest, contained.device)
+        freed = 0
+        for back in backs:
+            freed += _remove(tree, holder, back.qname, back.candidate.manifest, contained.device)
         _drop_holder(tree, quarantine, hname, held)
     except _Changed as change:
         return _kept(target, "identity", change.reason)
@@ -805,13 +826,45 @@ def reclaim(
         reason = f"os-{getattr(error, 'winerror', None) or error.errno}"
         return Outcome(target, ProofResult(Verdict.ERROR, "remove", reason), "error")
     finally:
-        if not removing:
-            grant.restore()
-        grant.close()
+        for grant in grants:
+            if not removing:
+                grant.restore()
+            grant.close()
         for ref in (parent, holder, quarantine, root):
             if ref is not None:
                 tree.close(ref)
     return Outcome(target, proof, "removed", inodes, freed)
+
+
+def _first_left(outcomes: list[Outcome]) -> Outcome:
+    return next((outcome for outcome in outcomes if outcome.moved_to is not None), outcomes[0])
+
+
+def _back_all(backs: Sequence[_Back], tree, held: Identity) -> list[Outcome]:
+    return [
+        back.run(lambda back=back: _held_location(tree, back.holder, held, back.qname))
+        for back in backs
+    ]
+
+
+def _undo(backs: Sequence[_Back], tree, quarantine, hname: str, held: Identity, kept: Outcome):
+    left = None
+    for back in backs:
+        try:
+            _restore(tree, back.holder, back.qname, back.parent, back.candidate, back.name)
+        except _MoveRefused as refusal:
+            failed = ("quarantine", refusal.reason, refusal.detail)
+        except _Changed as change:
+            failed = ("identity", change.reason, "")
+        else:
+            continue
+        if left is None:
+            location = _held_location(tree, back.holder, held, back.qname)
+            left = _kept(kept.target, *failed, location)
+    if left is not None:
+        return left
+    _drop_holder(tree, quarantine, hname, held)
+    return kept
 
 
 def _holder_intact(tree, chain) -> bool:
@@ -850,14 +903,17 @@ def _held_path(tree, holder, qname: str, moved: Path) -> Path:
     return Path(_fd_path(holder), qname)
 
 
-def _reprove_held(tree, holder, qname: str, candidate: Candidate, moved: Path, reprove):
+def _reprove_held(tree, holder, backs: Sequence[_Back], moved: Sequence[Path], reprove):
+    wheres = []
     try:
-        where = _held_path(tree, holder, qname, moved)
-        if path_identity(where) != candidate.identity:
-            return refused("identity", CHANGED)
+        for back, path in zip(backs, moved, strict=True):
+            where = _held_path(tree, holder, back.qname, path)
+            if path_identity(where) != back.candidate.identity:
+                return refused("identity", CHANGED)
+            wheres.append(where)
     except OSError as error:
         return replace(refused("quarantine", HOLDER_UNVERIFIED), detail=_location_detail(error))
-    return reprove(where)
+    return reprove(wheres)
 
 
 @dataclass(frozen=True)

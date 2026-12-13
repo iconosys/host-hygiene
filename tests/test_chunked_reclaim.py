@@ -91,11 +91,11 @@ def test_given_a_dead_root_over_the_manifest_limit_when_passes_run_then_it_is_re
     first = _report(run_pass(setup.load(), "fast"))
 
     assert "manifest/over-limit" not in first["refused"]
-    assert first["reclaimed"] == 6
+    assert first["reclaimed"] == 3
     assert all(row["inodes"] <= LIMIT for row in _removed(first))
     assert sorted(os.listdir(root)) == [owner.OWNER_FILE]
     assert first["chunked"] == [
-        {"path": str(root), "chunks_reclaimed": 6, "chunks_kept": 0, "entries_left": 2}
+        {"path": str(root), "chunks_reclaimed": 3, "chunks_kept": 0, "entries_left": 2}
     ]
 
     second = _report(run_pass(setup.load(), "fast"))
@@ -135,7 +135,7 @@ def test_given_a_directory_too_large_for_one_chunk_when_chunked_then_its_deepest
     order = [Path(row["target"]).relative_to(root) for row in _removed(first)]
     depths = [len(path.parts) for path in order]
     assert depths == sorted(depths, reverse=True), order
-    assert len(order) == 20
+    assert len(order) == 4
     assert all(row["inodes"] <= 8 for row in _removed(first))
     assert root.exists() and (root / owner.OWNER_FILE).exists()
 
@@ -150,7 +150,7 @@ def test_given_a_chunk_with_an_open_file_when_chunked_then_only_that_chunk_and_t
 
     reports = [_report(run_pass(setup.load(), "fast")) for _ in range(3)]
 
-    assert sorted(os.listdir(root)) == [owner.OWNER_FILE, "part02"]
+    assert sorted(os.listdir(root)) == [owner.OWNER_FILE, "part02", "part03"]
     assert held.exists()
     assert reports[0]["refused"] == {"residency/resident": 1}
     (kept,) = [row for row in reports[0]["details"] if row["action"] == "kept"]
@@ -187,7 +187,7 @@ def test_given_an_oversized_live_nested_owner_in_a_dead_root_when_chunked_then_n
 
     first = _report(run_pass(setup.load(), "fast"))
 
-    assert first["refused"] == {"owner/nested-owner": 25}
+    assert first["refused"] == {"owner/nested-owner": 2}
     assert len(os.listdir(nested)) == 26
     assert sorted(os.listdir(root)) == [owner.OWNER_FILE, "inner"]
 
@@ -222,11 +222,11 @@ def test_given_a_cap_of_chunks_per_pass_when_passes_repeat_then_the_root_goes_in
     reports = _until_gone(setup, root, passes=10)
 
     assert not root.exists()
-    assert len(reports) == 5
-    assert [r["reclaimed"] for r in reports] == [2, 2, 2, 2, 1]
-    targets = [row["target"] for report in reports[:4] for row in _removed(report)]
-    assert len(targets) == len(set(targets)) == 8
-    for report in reports[:4]:
+    assert len(reports) == 3
+    assert [r["reclaimed"] for r in reports] == [2, 2, 1]
+    targets = [row["target"] for report in reports[:2] for row in _removed(report)]
+    assert len(targets) == len(set(targets)) == 4
+    for report in reports[:2]:
         assert report["status"] == "completed"
 
 
@@ -239,10 +239,10 @@ def test_given_the_pass_deadline_mid_root_when_passes_repeat_then_each_resumes_u
     root = _dead_wide_root(setup, children, parts=parts)
     real = classes.OwnerRootChunks.prove
 
-    def slow(self, candidate, ctx, *, path=None, snapshot=None):
-        if path is None:
+    def slow(self, members, ctx, *, paths=None, snapshot=None):
+        if paths is None:
             time.sleep(0.3 * TIME_SCALE)
-        return real(self, candidate, ctx, path=path, snapshot=snapshot)
+        return real(self, members, ctx, paths=paths, snapshot=snapshot)
 
     monkeypatch.setattr(classes.OwnerRootChunks, "prove", slow)
 
@@ -339,7 +339,7 @@ def test_given_a_remembered_over_limit_root_whose_owner_dies_when_a_pass_runs_th
     children.stop(owner_process)
     chunked = _report(run_pass(setup.load(), "fast"))
 
-    assert chunked["reclaimed"] == 4
+    assert chunked["reclaimed"] == 2
     assert str(root) not in json.loads(memory.read_text(encoding="utf-8"))
 
 
