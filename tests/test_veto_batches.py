@@ -223,7 +223,7 @@ def test_given_veto_batch_2_when_dry_run_then_each_batch_is_listed_would_remove(
     ("failure", "steps", "package", "detail"),
     [
         ("exit-3", [{"exit": 3}, {}], "", "exit-3"),
-        ("timeout", [{"sleep": 30}, {}], "veto_timeout_seconds = 0.5", "timeout"),
+        ("timeout", [{"sleep": 30}, {}], f"veto_timeout_seconds = {2 * TIME_SCALE}", "timeout"),
     ],
 )
 @pytest.mark.parametrize("site", sorted(SITES))
@@ -448,7 +448,7 @@ def test_given_the_volume_crosses_the_trim_exit_after_a_batch_then_no_later_batc
 
 @pytest.mark.parametrize(
     ("steps", "package"),
-    [([{"exit": 3}, {}], ""), ([{"sleep": 30}, {}], "veto_timeout_seconds = 0.5")],
+    [([{"exit": 3}, {}], ""), ([{"sleep": 30}, {}], f"veto_timeout_seconds = {2 * TIME_SCALE}")],
     ids=["exit-3", "timeout"],
 )
 def test_given_an_unjudged_budget_batch_when_applied_then_its_bytes_stay_counted_over_budget(
