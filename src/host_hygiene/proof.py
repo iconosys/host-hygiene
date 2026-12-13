@@ -513,32 +513,48 @@ def _privileged_run(argv: list[str]) -> tuple[bytes, bool]:
     return done.stdout, done.returncode == 0
 
 
-def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
-    roots = [f"/proc/{pid}/{leaf}" for pid in pids for leaf in ("cwd", "fd")]
+def _privileged_find(pids: list[int], leaves: tuple[str, ...]) -> dict[int, list[tuple[str, str]]]:
+    roots = [f"/proc/{pid}/{leaf}" for pid in pids for leaf in leaves]
     out, clean = _privileged_run(
         [_FIND, *roots, "-maxdepth", "1", "-type", "l", "-printf", "%p\\0%l\\0"]
     )
     if not clean:
         if len(pids) == 1:
             return {}
-        merged: dict[int, list[str]] = {}
+        merged: dict[int, list[tuple[str, str]]] = {}
         for pid in pids:
-            merged.update(_privileged_links([pid]))
+            merged.update(_privileged_find([pid], leaves))
         return merged
-    found: dict[int, list[str]] = {}
+    found: dict[int, list[tuple[str, str]]] = {}
     fields = out.split(b"\0")
     for raw, target in zip(fields[0::2], fields[1::2], strict=False):
         parts = raw.decode("utf-8", "replace").split("/")
         if len(parts) < 4 or not parts[2].isdigit():
             continue
-        pid = int(parts[2])
-        found.setdefault(pid, [])
-        if parts[3] == "cwd":
-            found[pid].append(target.decode("utf-8", "replace"))
-        else:
-            path = _target_path(target.decode("utf-8", "replace"))
+        name = "/".join(parts[3:])
+        found.setdefault(int(parts[2]), []).append((name, target.decode("utf-8", "replace")))
+    return found
+
+
+def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
+    found: dict[int, list[str]] = {}
+    for pid, links in _privileged_find(pids, ("cwd", "fd")).items():
+        paths = found.setdefault(pid, [])
+        for name, target in links:
+            path = target if name == "cwd" else _target_path(target)
             if path is not None:
-                found[pid].append(path)
+                paths.append(path)
+    return found
+
+
+def privileged_pid_namespaces(pids: list[int]) -> dict[int, str]:
+    found: dict[int, str] = {}
+    for start in range(0, len(pids), PRIVILEGED_CHUNK):
+        chunk = _privileged_find(pids[start : start + PRIVILEGED_CHUNK], ("ns",))
+        for pid, links in chunk.items():
+            for name, target in links:
+                if name == "ns/pid":
+                    found[pid] = target
     return found
 
 

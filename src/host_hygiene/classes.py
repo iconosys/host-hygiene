@@ -110,6 +110,7 @@ def record_exit(
             entries[entry.path] = entry
             waits[entry.path] = max(waits.get(entry.path, 0.0), klass.grace_seconds)
     dead_since = DeadSince.load(config.package.state_dir)
+    privileged = config.package.privileged_residency_read
     ready = None
     for _, entry in sorted(entries.items()):
         record = owner.read_record(Path(entry.path))
@@ -118,7 +119,7 @@ def record_exit(
         by_path = named is not None and os.path.normcase(entry.path) == named
         if not by_path and record.pid != pid:
             continue
-        if owner.liveness(record) is not owner.Liveness.DEAD:
+        if owner.liveness(record, privileged=privileged) is not owner.Liveness.DEAD:
             continue
         since = dead_since.mark(record, instant)
         ready = max(ready or 0.0, since + waits[entry.path])
@@ -535,7 +536,7 @@ def _owner_dead_past_grace(
     record = owner.read_record(path)
     if record is None:
         return None, refused("owner", "missing-record")
-    state = owner.liveness(record)
+    state = owner.liveness(record, privileged=ctx.config.package.privileged_residency_read)
     if state is owner.Liveness.ALIVE:
         return record, refused("owner", "alive")
     if state is owner.Liveness.UNKNOWN:
