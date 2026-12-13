@@ -183,7 +183,10 @@ class RunContext:
         return self._snapshot
 
     def fresh_snapshot(self) -> ResidencySnapshot:
-        taken = ResidencySnapshot.take(allow=self.config.package.residency_unreadable_allow)
+        taken = ResidencySnapshot.take(
+            allow=self.config.package.residency_unreadable_allow,
+            privileged=self.config.package.privileged_residency_read,
+        )
         self.unreadable.update({item.pid: item for item in taken.unreadable})
         return taken
 
