@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.17"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.18"
 ```
 
 ## Releasing
@@ -727,8 +727,15 @@ Changed in 0.1.5:
   sandboxed shell, records a pid number that means a different process, or none, in the
   namespace of the pass. Liveness still reads DEAD first when the record's `boot_id` differs
   from the current one. After that, on Linux, it reads UNKNOWN when the current pid namespace
-  cannot be read, or when the record's `pid_ns` is missing or differs, so the root is kept as
-  `owner/unknown`. On macOS and Windows `pid_ns` is `null` and ignored.
+  cannot be read, so the root is kept as `owner/unknown`. On macOS and Windows `pid_ns` is
+  `null` and ignored.
+- Since 0.2.18 a record whose `pid_ns` differs from the pass's reads DEAD only when its
+  `boot_id` is the current one, the pass is in the init pid namespace with an unhidden `/proc`
+  (as for the scan below), and the `ns/pid` link of every process on the host, of any user, was
+  read and none names the recorded namespace; a link the user cannot read is read again with
+  `/usr/bin/find <proc>/ns -maxdepth 1 -type l -printf ...` through `sudo -n` only when
+  `privileged_residency_read = true`, and any link still unread, or a process still in that
+  namespace, reads UNKNOWN. A record with no `pid_ns` cannot use this proof.
 - A record written by 0.1.4 has no `pid_ns`. Since 0.2.14 its owner is proved dead only by
   evidence that does not depend on the pid namespace; anything else reads UNKNOWN and the root
   is kept as `owner/unknown`:
