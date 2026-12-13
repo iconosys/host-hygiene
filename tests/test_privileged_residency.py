@@ -107,12 +107,13 @@ def test_given_a_non_boolean_setting_when_checked_then_config_check_refuses_it(s
 class _Sudo:
     def __init__(self, outputs: dict[str, bytes]) -> None:
         self.outputs = outputs
+        self.code = 0
         self.argvs: list[list[str]] = []
 
     def __call__(self, argv, **kwargs):
         self.argvs.append(list(argv))
         out = self.outputs.get(argv[2], b"")
-        return subprocess.CompletedProcess(argv, 0, out, b"")
+        return subprocess.CompletedProcess(argv, self.code, out, b"")
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc read")
@@ -156,3 +157,12 @@ def test_given_sudo_is_missing_when_helped_then_nothing_is_answered(monkeypatch)
 
 def test_given_a_platform_without_the_helper_then_the_adapter_answers_nothing():
     assert proof._privileged_none([CHILD_PID, PARENT_PID]) == {}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc read")
+def test_given_a_listing_that_failed_when_helped_then_the_pid_stays_unanswered(monkeypatch):
+    sudo = _Sudo({"/usr/bin/find": b"/proc/9/cwd\0/work\0", "/usr/bin/cat": b"x\n"})
+    sudo.code = 1
+    monkeypatch.setattr(proof.subprocess, "run", sudo)
+
+    assert proof._privileged_linux([9]) == {}
