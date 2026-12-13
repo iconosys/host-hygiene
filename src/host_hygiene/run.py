@@ -364,7 +364,8 @@ def _path_class(
         finished = _chunk_roots(engine, ctx, report, apply, chunked)
         done.update(finished)
         if memory is not None:
-            for path in finished:
+            held = {row["path"] for row in report.chunked or [] if row["chunks_kept"]}
+            for path in set(finished) - held:
                 memory.forget(path)
         if len(finished) < len(chunked):
             _deferred(ctx, report, len(chunked) - len(finished))

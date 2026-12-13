@@ -507,8 +507,8 @@ proof is refused once the deadline has passed is deferred, not kept: it is not c
 `deferred`, the stage its proof stopped in and the reason `pass-deadline` (`event-deadline` on an
 event pass), and the over-limit memory records it by device and inode. A later pass does not
 walk it whole again, so one slow candidate cannot hold back the ones after it. A dead owner
-root goes to chunked reclaim, as a root over a limit does, and the record is dropped once its
-chunks are done; a root whose owner is alive or within grace is kept as `budget/cut-short`.
+root goes to chunked reclaim, as a root over a limit does, and the record is dropped once a
+pass has reclaimed every chunk left in it; a root whose owner is alive or within grace is kept as `budget/cut-short`.
 Any other candidate is listed as `deferred` with `budget/cut-short` for one pass and proved
 whole again on the pass after. Nothing is reclaimed on a proof the deadline cut short. A
 re-proof inside a delete that the deadline stops moves the candidate back, and since 0.2.21 it

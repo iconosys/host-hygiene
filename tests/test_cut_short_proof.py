@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import OWNER_ROOT_PASS, dead_owner_root
 
-from host_hygiene import delete, run, state
+from host_hygiene import delete, owner, run, state
 from host_hygiene.classes import OwnerRootClass
 from host_hygiene.run import cursor_path, run_pass
 
@@ -53,14 +53,15 @@ def _entries(path: Path) -> int:
     return 1 + sum(len(dirs) + len(files) for _, dirs, files in os.walk(path))
 
 
-def _owner_pass(setup) -> None:
+def _owner_pass(setup, extra: str = "") -> None:
     setup.write(
-        """
+        f"""
         [[class]]
         name = "scratch"
         kind = "owner-root"
         roots = ["tmp"]
         grace_seconds = 0
+        {extra}
 
         [[pass]]
         name = "fast"
@@ -328,3 +329,30 @@ def test_given_the_first_roots_delete_reproof_overruns_when_passes_run_then_all_
 
     assert not first.exists()
     assert not any(path.exists() for path in rest)
+
+
+def test_given_a_cut_root_with_a_held_chunk_when_chunking_ends_then_it_stays_on_the_chunk_route(
+    setup, children, overrun
+):
+    _owner_pass(setup, "chunk_entries = 10")
+    root = _dead_root(setup, children, "a", parts=4)
+    holder = children.start(cwd=root / "part00")
+    overrun.slow(root)
+
+    one = _report(run_pass(setup.load(), "fast"), "scratch")
+    two = _report(run_pass(setup.load(), "fast"), "scratch")
+
+    assert _rows(one, root) == [("deferred", "manifest", "pass-deadline")]
+    assert two["chunked"][0]["chunks_kept"] == 1
+    assert sorted(os.listdir(root)) == sorted([owner.OWNER_FILE, "part00"])
+
+    children.stop(holder)
+    three = _report(run_pass(setup.load(), "fast"), "scratch")
+
+    assert _rows(three, root) == []
+    assert three["chunked"][0]["chunks_reclaimed"] == 1
+
+    four = _report(run_pass(setup.load(), "fast"), "scratch")
+
+    assert _rows(four, root) == [("removed", "proof", "all-checks-held")]
+    assert not root.exists()
