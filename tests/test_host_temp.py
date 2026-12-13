@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from conftest import OWNER_ROOT_PASS, cli_json, toml_path
 
-from host_hygiene import owner
+from host_hygiene import classes, owner
 
 
 def _host_temp() -> Path:
@@ -68,7 +68,8 @@ def _config(tmp_path: Path) -> Path:
     return file
 
 
-def _dry_run(capsys, file: Path) -> list[Path]:
+def _dry_run(capsys, file: Path, monkeypatch) -> list[Path]:
+    monkeypatch.setattr(classes, "DETAIL_LIMIT", 10**6)
     code, value = cli_json(capsys, "run", "--pass", "fast", "--dry-run", "--config", str(file))
     assert code == 0
     return [Path(item).resolve() for item in value["classes"][0]["plan"]]
@@ -87,7 +88,7 @@ def test_given_a_session_tmpdir_when_a_dry_run_runs_then_it_plans_a_sibling_sess
     _point_temp_at(monkeypatch, tmpdir)
 
     try:
-        plan = _dry_run(capsys, file)
+        plan = _dry_run(capsys, file, monkeypatch)
     finally:
         if nested_leg:
             (tmpdir / owner.OWNER_FILE).unlink()
@@ -109,7 +110,7 @@ def test_given_a_tmpdir_that_is_no_owner_root_when_a_dry_run_runs_then_it_scans_
     _point_temp_at(monkeypatch, plain)
 
     try:
-        plan = _dry_run(capsys, file)
+        plan = _dry_run(capsys, file, monkeypatch)
     finally:
         (dead / owner.OWNER_FILE).unlink()
         dead.rmdir()
