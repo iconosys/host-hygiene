@@ -6,6 +6,7 @@ import errno
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -486,6 +487,94 @@ def _maps_linux(pid: int) -> list[str]:
     return paths
 
 
+PRIVILEGED_CHUNK = 40
+PRIVILEGED_TIMEOUT_SECONDS = 20.0
+PRIVILEGED_PREFIX = ("sudo", "-n")
+_FIND = "/usr/bin/find"
+_CAT = "/usr/bin/cat"
+
+
+def _target_path(target: str) -> str | None:
+    if not target.startswith("/"):
+        return None
+    return target.removesuffix(" (deleted)")
+
+
+def _privileged_run(argv: list[str]) -> bytes | None:
+    try:
+        done = subprocess.run(
+            [*PRIVILEGED_PREFIX, *argv],
+            capture_output=True,
+            timeout=PRIVILEGED_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout
+
+
+def _privileged_links(pids: list[int]) -> dict[int, list[str]]:
+    roots = [f"/proc/{pid}/{leaf}" for pid in pids for leaf in ("cwd", "fd")]
+    out = _privileged_run([_FIND, *roots, "-maxdepth", "1", "-type", "l", "-printf", "%p\\0%l\\0"])
+    found: dict[int, list[str]] = {}
+    if not out:
+        return found
+    fields = out.split(b"\0")
+    for raw, target in zip(fields[0::2], fields[1::2], strict=False):
+        parts = raw.decode("utf-8", "replace").split("/")
+        if len(parts) < 4 or not parts[2].isdigit():
+            continue
+        pid = int(parts[2])
+        found.setdefault(pid, [])
+        if parts[3] == "cwd":
+            found[pid].append(target.decode("utf-8", "replace"))
+        else:
+            path = _target_path(target.decode("utf-8", "replace"))
+            if path is not None:
+                found[pid].append(path)
+    return found
+
+
+def _privileged_maps(pid: int) -> list[str] | None:
+    out = _privileged_run([_CAT, "--", f"/proc/{pid}/maps"])
+    if not out:
+        return None
+    paths = []
+    for line in out.decode("utf-8", "replace").splitlines():
+        parts = line.split(maxsplit=5)
+        if len(parts) == 6 and parts[5].startswith("/"):
+            paths.append(parts[5].removesuffix(" (deleted)"))
+    return paths
+
+
+def _privileged_linux(pids: list[int]) -> dict[int, list[str]]:
+    """The cwd, open files and mapped files of *pids* read through ``sudo -n`` with two fixed
+    read-only commands under ``/proc/<pid>``. A pid is answered only when its cwd and its maps
+    were both read; any other stays unreadable."""
+    answered: dict[int, list[str]] = {}
+    for start in range(0, len(pids), PRIVILEGED_CHUNK):
+        chunk = pids[start : start + PRIVILEGED_CHUNK]
+        links = _privileged_links(chunk)
+        for pid in chunk:
+            paths = links.get(pid)
+            if not paths:
+                continue
+            maps = _privileged_maps(pid)
+            if maps is None:
+                continue
+            answered[pid] = [*paths, *maps]
+    return answered
+
+
+def _privileged_none(pids: list[int]) -> dict[int, list[str]]:
+    return {}
+
+
+PRIVILEGED_READ: Callable[[list[int]], dict[int, list[str]]] = (
+    _privileged_linux if sys.platform.startswith("linux") else _privileged_none
+)
+
+
 class _Denied(psutil.AccessDenied):
     """A residency read the process refused, carrying which one."""
 
@@ -693,11 +782,13 @@ class ResidencySnapshot:
     unreadable: tuple[Unreadable, ...]
 
     @classmethod
-    def take(cls, *, allow: Iterable[AllowEntry] = ()) -> ResidencySnapshot:
+    def take(
+        cls, *, allow: Iterable[AllowEntry] = (), privileged: bool = False
+    ) -> ResidencySnapshot:
         allowed = tuple(allow)
         own = os.getpid()
         me: object = psutil.Process().username() if sys.platform == "win32" else os.getuid()
-        views, unreadable = [], []
+        views, unreadable, denied = [], [], []
         table = {process.pid: process for process in PROCESS_SOURCE()}
         for process in table.values():
             if process.pid == own:
@@ -714,7 +805,15 @@ class ResidencySnapshot:
             except psutil.Error as error:
                 if not _allowed(process, allowed, table):
                     read = getattr(error, "read", "process")
-                    unreadable.append(_unreadable(process, same is True, read))
+                    denied.append((process, _unreadable(process, same is True, read)))
+        known = (
+            PRIVILEGED_READ([process.pid for process, _ in denied]) if privileged and denied else {}
+        )
+        for process, item in denied:
+            if process.pid in known:
+                views.append(_ProcessView(process.pid, known[process.pid]))
+            else:
+                unreadable.append(item)
         return cls(tuple(views), tuple(unreadable))
 
     def residents(self, path: Path) -> ResidencyResult:

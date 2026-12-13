@@ -136,6 +136,7 @@ signal_keep_exe = []        # executables that are never signalled
 manifest_limit = 50000      # descendants bound at proof time; over it: manifest/over-limit
 quarantine_grace_seconds = 86400  # quarantine leftovers older than this are purged
 residency_unreadable_allow = []  # declared trusts for unreadable processes, see below
+privileged_residency_read = false  # Linux: read a denied process's cwd, fds and maps through sudo -n
 over_budget_notify = []     # argv sent the pass's over-budget live roots as JSON on stdin
 unit_timeout_margin_seconds = 60  # a native unit stops a pass at time_budget_seconds + this
 dry_run_size_seconds = 30   # walk time per dry run for sizing its detail rows; > 0
@@ -763,6 +764,17 @@ process's pid, name, executable (or `unreadable`) and the read that was denied (
 and a pointer to `residency_unreadable_allow`. A non-dumpable process, such as an Airflow 3
 worker, typically reads its executable, cwd and maps and denies only `open_files`; the veto
 stays, as a file it holds cannot be ruled out.
+
+### Reading a denied process through sudo (Linux)
+
+`[package] privileged_residency_read = true` makes the snapshot read each denied process's
+cwd, open file descriptors and mapped files again through `sudo -n`, and use them in place of
+the denied read. Two fixed commands run, both read-only and both under `/proc/<pid>`:
+`/usr/bin/find <proc>/cwd <proc>/fd -maxdepth 1 -type l -printf ...` and
+`/usr/bin/cat -- <proc>/maps`. The default is `false`, the host needs passwordless `sudo`, and
+no other OS runs it. A process becomes known only when both reads answer; with `sudo` missing,
+refusing or timing out the process stays unreadable and keeps every root, exactly as without
+the setting. A known process keeps only the roots its cwd, descriptors or mappings fall under.
 
 `[package] residency_unreadable_allow` lets you declare that a specific unreadable process
 holds no file in a reap root. Each entry declares that its executable never holds files

@@ -83,6 +83,7 @@ PACKAGE_KEYS = {
     "manifest_limit",
     "quarantine_grace_seconds",
     "residency_unreadable_allow",
+    "privileged_residency_read",
     "over_budget_notify",
     "unit_timeout_margin_seconds",
     "dry_run_size_seconds",
@@ -197,6 +198,7 @@ class PackageConfig:
     manifest_limit: int = DEFAULT_MANIFEST_LIMIT
     quarantine_grace_seconds: float = DEFAULT_QUARANTINE_GRACE_SECONDS
     residency_unreadable_allow: tuple[AllowEntry, ...] = ()
+    privileged_residency_read: bool = False
     over_budget_notify: tuple[str, ...] = ()
     veto_batch: int = DEFAULT_VETO_BATCH
     veto_timeout_seconds: float = DEFAULT_VETO_TIMEOUT_SECONDS
@@ -620,6 +622,10 @@ def _package(
     if not _number(margin) or not 0 <= margin < math.inf:
         check.add("[package] unit_timeout_margin_seconds must be a finite number >= 0")
         margin = DEFAULT_UNIT_TIMEOUT_MARGIN_SECONDS
+    privileged = table.get("privileged_residency_read", False)
+    if not isinstance(privileged, bool):
+        check.add("[package] privileged_residency_read must be true or false")
+        privileged = False
     sizing = table.get("dry_run_size_seconds", DEFAULT_DRY_RUN_SIZE_SECONDS)
     if not _number(sizing) or not 0 < sizing < math.inf:
         check.add("[package] dry_run_size_seconds must be a finite number > 0")
@@ -667,6 +673,7 @@ def _package(
         veto_timeout_seconds=float(veto_timeout),
         unit_timeout_margin_seconds=float(margin),
         dry_run_size_seconds=float(sizing),
+        privileged_residency_read=privileged,
         residency_unreadable_allow=_allow_entries(
             table.get("residency_unreadable_allow", []),
             check,
