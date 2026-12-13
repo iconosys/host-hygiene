@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.19"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.20"
 ```
 
 ## Releasing
@@ -157,6 +157,10 @@ time_to_full_minutes = 120
 available_min_pct = 15
 swap_max_pct = 50
 top_processes = 5
+
+[gate]                      # optional: a host-wide maintenance gate, see The gate
+command = []                # argv run before each pass, event pass and status; 0 runs
+timeout_seconds = 10        # a gate past this defers; > 0
 
 [[root]]                    # a directory classes may clean inside
 name = "tmp"
@@ -460,6 +464,35 @@ fires it.
   `pressure` event.
 
 A pass started by pressure skips `pre_run`, so it is never held.
+
+### The gate
+
+A `[gate]` table (new in 0.2.20) names a command that says whether the host can take
+maintenance IO now, for example while a host-wide hold is in force. Its `command` is an argv
+list; when it is empty, or `[gate]` is absent, nothing is spawned and every entry point runs as
+before. The config is read on every invocation, so a changed gate applies from the next run.
+
+When `command` is set, each pass runs it first, before `pre_run`, any measurement or any walk.
+Exit 0 runs the pass. Any other exit, a run past `timeout_seconds` (the command's process group
+is then killed) or a command that cannot be started defers the pass: it walks nothing, deletes
+nothing and records the outcome `skipped-gate`, with a `gate` object holding the exit code, the
+reason (`gate-exit-N`, `timeout` or `spawn-...`) and the `verdict` and `hold` strings from the
+command's stdout when it prints one JSON object that has them. Only the exit code decides; the
+JSON is recorded, never read for the decision. The same line goes to stderr.
+
+One reading overrides a deferring gate: when a `[[volume]]`'s free-space reading (the same
+statvfs read as Pressure, no walk) puts it at the `critical` tier, the pass runs anyway, and its
+`gate` object and the stderr line record `overridden`.
+
+`event KIND` runs the gate before it reads any owner root. When the gate defers, the event is
+still queued for the next pass to drain, no pass runs, and the result's `reason` is
+`skipped-gate`. A pass already queued as deferred stays queued after a `skipped-gate` run.
+
+`status` runs the gate too. When it defers, `status` still reads its history and state files
+but does not list owner roots or quarantine leftovers, `status --json` carries the `gate`
+object, and the text form prints a line starting `gate`. A `skipped-gate` run counts as a fresh
+run for staleness, so a gated host raises no stale alert; `last_outcome` shows `skipped-gate`
+and `last_success` still names the last run that cleaned.
 
 ### The pass deadline
 

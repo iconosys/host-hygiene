@@ -67,7 +67,10 @@ TOP_KEYS = {
     "pass",
     "profile",
     "vars",
+    "gate",
 }
+GATE_KEYS = {"command", "timeout_seconds"}
+DEFAULT_GATE_TIMEOUT_SECONDS = 10.0
 MEMORY_KEYS = {"available_min_pct", "swap_max_pct", "top_processes"}
 PACKAGE_KEYS = {
     "apply",
@@ -244,6 +247,12 @@ class Memory:
 
 
 @dataclass(frozen=True)
+class Gate:
+    command: tuple[str, ...] = ()
+    timeout_seconds: float = DEFAULT_GATE_TIMEOUT_SECONDS
+
+
+@dataclass(frozen=True)
 class ClassConfig:
     name: str
     kind: str
@@ -305,6 +314,7 @@ class Config:
     platform: str | None = None
     vars: Mapping[str, str] = field(default_factory=dict)
     memory: Memory | None = None
+    gate: Gate = field(default_factory=Gate)
 
     def class_apply(self, klass: ClassConfig) -> bool:
         return self.package.apply if klass.apply is None else klass.apply
@@ -334,6 +344,7 @@ class Config:
             "volumes": {item.name: str(item.path) for item in self.volumes},
             "pressure": dataclasses.asdict(self.pressure),
             "memory": None if self.memory is None else dataclasses.asdict(self.memory),
+            "gate": dataclasses.asdict(self.gate),
             "classes": {
                 name: {
                     "kind": item.kind,
@@ -746,6 +757,21 @@ def _memory(check: _Checker, raw: object) -> Memory | None:
     return Memory(**values)
 
 
+def _gate(check: _Checker, raw: object, expand: _Expander) -> Gate:
+    if raw is None:
+        return Gate()
+    table = check.keys(raw, GATE_KEYS, "[gate]")
+    command = table.get("command", [])
+    if not _strings(command):
+        check.add("[gate] command must be a list of strings")
+        command = []
+    timeout = table.get("timeout_seconds", DEFAULT_GATE_TIMEOUT_SECONDS)
+    if not _number(timeout) or not 0 < timeout < math.inf:
+        check.add("[gate] timeout_seconds must be a finite number > 0")
+        timeout = DEFAULT_GATE_TIMEOUT_SECONDS
+    return Gate(tuple(expand(v, "[gate] command") for v in command), float(timeout))
+
+
 def _seconds(check: _Checker, raw: dict, key: str, default: float, where: str, *, zero: bool):
     value = raw.get(key, default)
     if not _number(value) or value < 0 or (value == 0 and not zero):
@@ -983,6 +1009,7 @@ def parse(document: dict[str, Any], *, source: Path | None, profile: str | None)
     root_names = {item.name for item in roots}
     pressure = _pressure(check, document.get("pressure"))
     memory = _memory(check, document.get("memory"))
+    gate = _gate(check, document.get("gate"), expand)
     classes: dict[str, ClassConfig] = {}
     for raw in check.tables(document.get("class"), "[[class]]"):
         klass = _class(check, raw, root_names, {v.name for v in volumes}, expand)
@@ -1040,6 +1067,7 @@ def parse(document: dict[str, Any], *, source: Path | None, profile: str | None)
         platform=overlay.get("platform") if overlay else None,
         vars=dict(variables),
         memory=memory,
+        gate=gate,
     )
 
 
