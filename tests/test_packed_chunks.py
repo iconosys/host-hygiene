@@ -281,3 +281,29 @@ def test_given_symlinks_among_many_siblings_when_passes_run_then_the_root_still_
             break
 
     assert not root.exists()
+
+
+@POSIX
+def test_given_test_dirs_beside_their_current_links_when_passes_run_then_no_link_is_its_own_chunk(
+    setup, children
+):
+    _write(setup, chunk=20, limit=20)
+    root, owner_process = dead_owner_root(setup, children)
+    target = setup.tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep")
+    basetemp = root / "pytest-1"
+    for index in range(12):
+        _fill(basetemp / f"test_case_{index:02d}0", 3)
+        os.symlink(target, basetemp / f"test_case_{index:02d}current", target_is_directory=True)
+    children.stop(owner_process)
+
+    reports = []
+    for _ in range(4):
+        reports.append(_report(run_pass(setup.load(), "fast")))
+        if not root.exists():
+            break
+
+    assert not root.exists()
+    assert (target / "keep.txt").read_text() == "keep"
+    assert [report["refused"] for report in reports if report["refused"]] == []
