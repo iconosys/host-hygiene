@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.21"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.22"
 ```
 
 ## Releasing
@@ -487,7 +487,7 @@ statvfs read as Pressure, no walk) puts it at the `critical` tier, the pass runs
 `gate` object and the stderr line record `overridden`.
 
 A pass with more than one class runs the gate again before each class after the first (new in
-0.2.21), so a hold set while a pass is walking stops it at the next class boundary instead of
+0.2.22), so a hold set while a pass is walking stops it at the next class boundary instead of
 letting it walk to its time budget. A defer there records the pass `partial-deferred` with the
 reason `gate-between-classes:<gate reason>`, the classes it did not start as `deferred`, skips the
 quarantine purge, and leaves the cursor at the first of them, so the next pass resumes there.
@@ -599,7 +599,7 @@ runs. A `run --pass` without `--scheduled` always runs.
 
 A pass with `event_min_gap_seconds` above 0 is not walked by an exit-style event
 (`session-end`, `agent-end`, `pytest-end`, `worktree-removed`, `cx-end` or a custom kind)
-whose arrival falls within that many seconds of the pass's last success (since 0.2.21). The
+whose arrival falls within that many seconds of the pass's last success (since 0.2.22). The
 event result lists the pass as `skipped-recent`, and one history record with that outcome and
 a reason naming the age and the gap is written, so a skip is never silent. `install`,
 `pressure`, `low-disk`, `memory-pressure` and `manual` events, deferred reruns and every
