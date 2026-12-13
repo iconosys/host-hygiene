@@ -8,7 +8,7 @@ import sys
 from dataclasses import asdict
 from typing import Any
 
-from host_hygiene import state
+from host_hygiene import health, state
 from host_hygiene.config import Config
 from host_hygiene.schedule import cron, native
 from host_hygiene.schedule.model import InstallResult, PassSpec, PassStatus
@@ -46,9 +46,7 @@ def pass_specs(config: Config) -> tuple[PassSpec, ...]:
             ),
             on_low_disk="low-disk" in item.on,
             on_logon=True,
-            timeout_seconds=math.ceil(
-                item.time_budget_seconds + config.package.unit_timeout_margin_seconds
-            ),
+            timeout_seconds=math.ceil(health.longest_run(config, item)),
         )
         for item in config.passes.values()
     )

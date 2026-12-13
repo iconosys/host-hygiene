@@ -250,7 +250,7 @@ def _no_process_in(namespace: str, privileged: bool) -> bool:
         names = os.listdir(PROC_ROOT)
     except OSError:
         return False
-    pids = [int(name) for name in names if name.isdigit()]
+    pids = sorted(int(name) for name in names if name.isdigit())
     if not pids:
         return False
     unread = []

@@ -46,6 +46,10 @@ def overdue(config: Config, item: PassConfig, now: float) -> bool:
     return success is None or now - success >= item.every_seconds
 
 
+def longest_run(config: Config, item: PassConfig) -> float:
+    return item.time_budget_seconds + config.package.unit_timeout_margin_seconds
+
+
 def fresh_for_schedule(config: Config, item: PassConfig, now: float) -> bool:
     """Whether a scheduled run of *item* skips: the pass sets start_when_fresh = false and its
     last success ended less than every_seconds minus the longest a unit may run before it
@@ -54,8 +58,7 @@ def fresh_for_schedule(config: Config, item: PassConfig, now: float) -> bool:
     if item.start_when_fresh is not False:
         return False
     success = last_success(config, item.name)
-    longest = item.time_budget_seconds + config.package.unit_timeout_margin_seconds
-    return success is not None and now - success < item.every_seconds - longest
+    return success is not None and now - success < item.every_seconds - longest_run(config, item)
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,7 @@ class StatusReport:
         }
 
 
-def _verdict(records: list[dict], interval: float, now: float) -> PassStatus:
+def _verdict(records: list[dict], interval: float, longest: float, now: float) -> PassStatus:
     ran = _counted(records)
     successes = [float(r["ended"]) for r in ran if r.get("outcome") in SUCCESS]
     success = max(successes, default=None)
@@ -133,7 +136,7 @@ def _verdict(records: list[dict], interval: float, now: float) -> PassStatus:
         verdict = "failing"
     elif success is None:
         verdict = "never"
-    elif now - success > STALE_FACTOR * interval:
+    elif now - success > STALE_FACTOR * interval + longest:
         verdict = "stale"
     else:
         verdict = "fresh"
@@ -258,7 +261,7 @@ def status(config: Config, now: float) -> StatusReport:
         report.problems.append(f"{DEGRADED}: the hook backend is a fallback, nothing is scheduled")
     for item in config.passes.values():
         read = history.recent(f"pass-{item.name}", root=_history_root(config))
-        row = _verdict(read.records, item.every_seconds, now)
+        row = _verdict(read.records, item.every_seconds, longest_run(config, item), now)
         verdict = "unknown" if record.corrupt else row.verdict
         if read.malformed or read.error:
             verdict = "unknown"
