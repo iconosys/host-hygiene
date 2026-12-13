@@ -105,6 +105,22 @@ def test_given_a_dead_root_over_the_manifest_limit_when_passes_run_then_it_is_re
     assert "chunked" not in second
 
 
+def test_given_no_grace_and_chunks_stamped_after_the_pass_clock_when_chunked_then_they_go(
+    setup, children
+):
+    _write(setup)
+    root = _dead_wide_root(setup, children, parts=6)
+    ahead = time.time() + 5
+    for directory, dirs, files in os.walk(root):
+        for name in dirs + files:
+            os.utime(os.path.join(directory, name), (ahead, ahead))
+
+    first = _report(run_pass(setup.load(), "fast"))
+
+    assert "age/within-grace" not in first["refused"]
+    assert first["reclaimed"] == 3
+
+
 def test_given_a_dead_root_over_the_flock_limit_when_passes_run_then_it_is_reclaimed_in_chunks(
     setup, children, monkeypatch
 ):

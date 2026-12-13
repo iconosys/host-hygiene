@@ -290,7 +290,9 @@ Class kinds:
   candidate, as one unit: one bind covers every member, and one residency snapshot and one
   flock probe cover the group. The root's owner must still read dead past grace. Every owner
   record between the root and the chunk, and every one inside the chunk, must read dead past
-  grace. No entry in the chunk may be newer than `grace_seconds`. Residency, flock,
+  grace. No entry in the chunk may be newer than `grace_seconds`; with `grace_seconds = 0`
+  there is no age check, so an entry stamped a moment after the pass clock (a coarse clock)
+  does not hold the chunk. Residency, flock,
   visibility and `delete_veto` apply, and the delete moves the chunk to quarantine and proves
   it again before it removes anything. A chunk that fails a proof stays whole, and so does the
   root with its owner record: one member that fails a proof keeps every member of its group.

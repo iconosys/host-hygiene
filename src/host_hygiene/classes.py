@@ -997,8 +997,13 @@ class OwnerRootChunks:
             refusal = _leftover_record_proof(str(above), self.klass, ctx)
             if refusal is not None:
                 return refusal
-        if paths is None and any(
-            m.newest is not None and ctx.now - m.newest < self.klass.grace_seconds for m in members
+        if (
+            paths is None
+            and self.klass.grace_seconds > 0
+            and any(
+                m.newest is not None and ctx.now - m.newest < self.klass.grace_seconds
+                for m in members
+            )
         ):
             return refused("age", "within-grace")
         for where in wheres:
