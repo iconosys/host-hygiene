@@ -925,7 +925,6 @@ def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[list[
                     continue
                 size += len(inside)
             elif not _regular(entry):
-                groups.append([Path(entry.path)])
                 continue
             if group and count + size > limit:
                 groups.append(group)
