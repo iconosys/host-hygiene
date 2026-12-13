@@ -72,6 +72,57 @@ def test_given_an_old_success_then_status_is_stale_and_exits_1(setup, capsys):
     assert _pass(value)["verdict"] == "stale"
 
 
+INTERVAL = 300
+
+
+def _timed_pass(setup, budget: float, margin: float) -> None:
+    setup.write(
+        OWNER_ROOT_PASS.replace(
+            f"every_seconds = {INTERVAL}",
+            f"every_seconds = {INTERVAL}\ntime_budget_seconds = {budget}",
+        ),
+        package=f"unit_timeout_margin_seconds = {margin}",
+    )
+
+
+def test_given_a_success_past_twice_the_interval_but_within_the_run_allowance_then_it_is_fresh(
+    setup, capsys
+):
+    _timed_pass(setup, budget=240, margin=0)
+    _history(setup, ("partial-deferred", 2 * INTERVAL + 1))
+
+    code, value = _status(setup, capsys)
+
+    assert _pass(value)["verdict"] == "fresh"
+    assert _pass(value)["healthy"] is True
+    assert code == 0
+
+
+def test_given_a_success_past_twice_the_interval_plus_the_run_allowance_then_it_is_stale(
+    setup, capsys
+):
+    _timed_pass(setup, budget=240, margin=60)
+    _history(setup, ("partial-deferred", 2 * INTERVAL + 240 + 60 + 1))
+
+    code, value = _status(setup, capsys)
+
+    assert _pass(value)["verdict"] == "stale"
+    assert _pass(value)["healthy"] is False
+    assert code == 1
+
+
+@pytest.mark.parametrize(("budget", "verdict"), [(240, "fresh"), (0.5, "stale")])
+def test_given_the_same_success_age_when_the_time_budget_changes_then_the_verdict_follows_it(
+    setup, capsys, budget, verdict
+):
+    _timed_pass(setup, budget=budget, margin=0)
+    _history(setup, ("completed", 2 * INTERVAL + 1))
+
+    _, value = _status(setup, capsys)
+
+    assert _pass(value)["verdict"] == verdict
+
+
 def test_given_three_failures_in_a_row_then_status_is_failing(setup, capsys):
     setup.write(OWNER_ROOT_PASS)
     _history(setup, ("completed", 50), ("failing", 30), ("failing", 20), ("failing", 10))

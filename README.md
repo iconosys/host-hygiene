@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.18"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.19"
 ```
 
 ## Releasing
@@ -582,8 +582,11 @@ A host that may not register scheduled units can select the hook backend on purp
 profile overlay, `scheduler = "hook"` plus a `reason`; that host is not reported degraded, and
 no fallback is tried. `status --json` names the backend in use.
 
-`status` exits 1 when a pass is stale (no success in twice its interval), failing (three
-failures in a row), never run more than twice its interval after install, or unknown. A corrupt
+`status` exits 1 when a pass is stale, failing (three failures in a row), never run more than
+twice its interval after install, or unknown. Since 0.2.19 a pass is stale when its last success
+ended more than twice its interval plus the longest a unit may run (`time_budget_seconds` plus
+`unit_timeout_margin_seconds`) ago, so a run slowed to its full budget does not read stale; a
+pass with no success in that span still does. A corrupt
 history or state file reads as unknown, is named in `problems`, and is left in place.
 `status --json` also lists each root's quarantine leftovers (entries and bytes), which a
 refused or interrupted delete leaves behind for you to inspect. Each delete moves its candidate
