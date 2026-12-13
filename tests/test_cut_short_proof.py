@@ -11,6 +11,7 @@ import pytest
 from conftest import OWNER_ROOT_PASS, dead_owner_root
 
 from host_hygiene import delete, run, state
+from host_hygiene.classes import OwnerRootClass
 from host_hygiene.run import cursor_path, run_pass
 
 LIMIT = 200
@@ -296,3 +297,34 @@ def test_given_the_first_quarantine_entry_overruns_the_budget_when_passes_run_th
     assert _rows(two, first) == [("deferred", "budget", "cut-short")]
     assert first.exists()
     assert not later.exists()
+
+
+def test_given_the_first_roots_delete_reproof_overruns_when_passes_run_then_all_are_reclaimed(
+    setup, children, overrun, monkeypatch
+):
+    _owner_pass(setup)
+    first = _dead_root(setup, children, "a", parts=6)
+    rest = [_dead_root(setup, children, label, parts=1) for label in ("b", "c")]
+    real = OwnerRootClass.prove
+
+    def prove(engine, candidate, ctx, *, path=None, snapshot=None):
+        if candidate.path == first and path is not None and _entries(path) > 2:
+            overrun.offset += OVERRUN_SECONDS
+        return real(engine, candidate, ctx, path=path, snapshot=snapshot)
+
+    monkeypatch.setattr(OwnerRootClass, "prove", prove)
+
+    one = _report(run_pass(setup.load(), "fast"), "scratch")
+
+    (row,) = _rows(one, first)
+    assert (row[0], row[2]) == ("deferred", "pass-deadline")
+    assert first.exists()
+    assert all(path.exists() for path in rest)
+
+    for _ in range(3):
+        run_pass(setup.load(), "fast")
+        if not first.exists():
+            break
+
+    assert not first.exists()
+    assert not any(path.exists() for path in rest)

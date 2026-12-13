@@ -511,8 +511,8 @@ root goes to chunked reclaim, as a root over a limit does, and the record is dro
 chunks are done; a root whose owner is alive or within grace is kept as `budget/cut-short`.
 Any other candidate is listed as `deferred` with `budget/cut-short` for one pass and proved
 whole again on the pass after. Nothing is reclaimed on a proof the deadline cut short. A
-re-proof inside a
-delete that the deadline stops reads `flock/unknown`, so the candidate is moved back and kept.
+re-proof inside a delete that the deadline stops moves the candidate back, and since 0.2.21 it
+is listed and remembered the same way, with the stage its re-proof stopped in.
 Before 0.2.5 a walk ran to
 its entry bound however long that took; on a Linux host under heavy I/O one nested owner-root
 scan took 106 s and one manifest walk 239 s, and the pass overran its 240 s budget by 108 s.

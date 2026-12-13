@@ -356,7 +356,7 @@ def _path_class(
         if refusal is not None:
             report.record(Outcome(str(candidate.path), refusal, "kept"))
             continue
-        report.record(_reclaim_one(engine, ctx, candidate, apply))
+        report.record(_reclaim_one(engine, ctx, candidate, apply, memory))
     if judged.stopped_at is not None:
         _deferred(ctx, report, len(proved) + len(chunked) - judged.stopped_at)
         return _done_prefix(ordered, done, after)
@@ -554,7 +554,9 @@ class OverLimitMemory:
     ``over-limit/<class>.json`` with the identity and mtime of the candidate and the limit it
     exceeded. A later pass that reads the same identity, mtime and limit keeps the candidate
     again without walking it. A changed top-level entry, a changed limit, or a walk that is
-    no longer over the limit drops the record."""
+    no longer over the limit drops the record. A candidate whose proof the pass deadline cut
+    short is recorded by device and inode alone, so a later pass routes a dead owner root to
+    chunks and skips any other candidate once instead of walking it whole again."""
 
     def __init__(self, config: Config, name: str) -> None:
         self.config = config
@@ -660,11 +662,23 @@ def _remember(
         memory.note_cut(path, key)
 
 
-def _reclaim_one(engine: Any, ctx: RunContext, candidate: Candidate, apply: bool) -> Outcome:
+def _reclaim_one(
+    engine: Any,
+    ctx: RunContext,
+    candidate: Candidate,
+    apply: bool,
+    memory: OverLimitMemory | None = None,
+) -> Outcome:
     def reprove(path: Path) -> ProofResult:
         return under_visibility(engine.prove(candidate, ctx, path=path), ctx.visibility)
 
-    return delete.reclaim(candidate, reprove, apply=apply)
+    outcome = delete.reclaim(candidate, reprove, apply=apply)
+    if outcome.action != "kept" or not _cut_short(ctx, outcome.proof):
+        return outcome
+    if memory is not None:
+        memory.note_cut(outcome.target, memory.key(candidate.path))
+    cut = _cut_row(ctx, outcome.target, outcome.proof)
+    return dataclasses.replace(outcome, proof=cut.proof, action=cut.action)
 
 
 class _TrimStop:
@@ -761,7 +775,7 @@ def _age_class(
         if refusal is not None:
             kept[path] = refusal
             continue
-        outcome = _reclaim_one(engine, ctx, candidate, apply)
+        outcome = _reclaim_one(engine, ctx, candidate, apply, memory)
         report.record(outcome)
         if outcome.reclaimed:
             stop.changed()
@@ -827,7 +841,7 @@ def _budget(
             total += size
             continue
         kept.pop(path, None)
-        outcome = _reclaim_one(engine, ctx, candidate, apply)
+        outcome = _reclaim_one(engine, ctx, candidate, apply, memory)
         report.record(outcome)
         if outcome.reclaimed:
             evicted += 1
