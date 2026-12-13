@@ -38,7 +38,13 @@ def _walks(setup) -> int:
 
 def _event(capsys, setup, kind: str, index: int) -> dict:
     code, value = cli_json(
-        capsys, "event", kind, "--path", f"/exit/{index}", "--config", str(setup.file)
+        capsys,
+        "event",
+        kind,
+        "--path",
+        str(setup.tmp_path / "exit" / str(index)),
+        "--config",
+        str(setup.file),
     )
     assert code == 0
     return value
