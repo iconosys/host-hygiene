@@ -33,6 +33,7 @@ from host_hygiene.classes import (
 )
 from host_hygiene.config import ClassConfig, Config
 from host_hygiene.proof import (
+    CUT_SHORT,
     OVER_LIMIT,
     Candidate,
     Outcome,
@@ -50,6 +51,7 @@ LOCK_WAIT_SECONDS = 1.0
 PRE_RUN_TIMEOUT_SECONDS = 300.0
 PRESSURE_STATE_FILE = "pressure-state.json"
 HISTORY_WINDOW_SECONDS = 3600
+CUT_SHORT_DETAIL = "proof cut short by the pass budget on an earlier pass"
 PURGE_KINDS = ("owner-root", "age-residue")
 NOTIFY_TIMEOUT_SECONDS = 120.0
 MEMORY_EVENT = "memory-pressure"
@@ -322,7 +324,7 @@ def _path_class(
             return _done_prefix(ordered, done, after)
         candidate, proof = _bound_proof(engine, ctx, found, memory)
         if _cut_short(ctx, proof):
-            _deferred(ctx, report, len(found_all) - position)
+            _cut(ctx, report, str(found.path), proof, len(found_all) - position)
             return _done_prefix(ordered, done, after)
         if proof.proved:
             proved.append(candidate)
@@ -330,11 +332,14 @@ def _path_class(
         if isinstance(engine, OwnerRootClass):
             refusal = engine.chunk_refusal(found, proof, ctx)
             if refusal is None:
-                if memory is not None:
+                if memory is not None and proof.reason != CUT_SHORT:
                     memory.forget(str(found.path))
                 chunked.append(found)
                 continue
             proof = refusal
+        elif _skip_cut(report, memory, str(found.path), proof):
+            done.add(str(found.path))
+            continue
         report.record(Outcome(str(found.path), proof, "kept"))
         done.add(str(found.path))
         if (
@@ -358,6 +363,9 @@ def _path_class(
     if chunked:
         finished = _chunk_roots(engine, ctx, report, apply, chunked)
         done.update(finished)
+        if memory is not None:
+            for path in finished:
+                memory.forget(path)
         if len(finished) < len(chunked):
             _deferred(ctx, report, len(chunked) - len(finished))
             return _done_prefix(ordered, done, after)
@@ -521,6 +529,26 @@ def _cut_short(ctx: RunContext, proof: ProofResult) -> bool:
     return not proof.proved and ctx.expired()
 
 
+def _cut_row(ctx: RunContext, path: str, proof: ProofResult) -> Outcome:
+    return Outcome(path, dataclasses.replace(proof, reason=ctx.cut_reason), "deferred")
+
+
+def _cut(ctx: RunContext, report: ClassReport, path: str, proof: ProofResult, left: int) -> None:
+    report.record(_cut_row(ctx, path, proof))
+    _deferred(ctx, report, left - 1)
+
+
+def _skip_cut(
+    report: ClassReport, memory: OverLimitMemory | None, path: str, proof: ProofResult
+) -> bool:
+    if proof.reason != CUT_SHORT:
+        return False
+    if memory is not None:
+        memory.forget(path)
+    report.record(Outcome(path, proof, "deferred"))
+    return True
+
+
 class OverLimitMemory:
     """A class's candidates refused only for the size of their tree, kept in
     ``over-limit/<class>.json`` with the identity and mtime of the candidate and the limit it
@@ -547,11 +575,22 @@ class OverLimitMemory:
             return None
         return [info.st_dev, info.st_ino, info.st_mtime_ns]
 
+    @staticmethod
+    def matches(record: Any, key: list[int] | None) -> bool:
+        if key is None or not isinstance(record, dict):
+            return False
+        if record.get("cut") is True:
+            found = record.get("key")
+            return isinstance(found, list) and found[:2] == key[:2]
+        return record.get("key") == key
+
     def recall(self, path: str, key: list[int] | None) -> ProofResult | None:
         self.seen.add(path)
         record = self.records.get(path)
-        if key is None or not isinstance(record, dict) or record.get("key") != key:
+        if not self.matches(record, key):
             return None
+        if record.get("cut") is True:
+            return dataclasses.replace(refused("budget", CUT_SHORT), detail=CUT_SHORT_DETAIL)
         stage = record.get("stage")
         if not isinstance(stage, str) or record.get("limit") != self.limits().get(stage):
             return None
@@ -566,6 +605,10 @@ class OverLimitMemory:
         else:
             self.records.pop(path, None)
 
+    def note_cut(self, path: str, key: list[int] | None) -> None:
+        if key is not None:
+            self.records[path] = {"key": key, "cut": True}
+
     def forget(self, path: str) -> None:
         self.seen.add(path)
         self.records.pop(path, None)
@@ -574,8 +617,7 @@ class OverLimitMemory:
         kept = {
             path: record
             for path, record in self.records.items()
-            if path in self.seen
-            or (isinstance(record, dict) and self.key(path) == record.get("key"))
+            if path in self.seen or self.matches(record, self.key(path))
         }
         if kept != self.loaded:
             state.write_json(self.path, kept)
@@ -596,13 +638,26 @@ def _bound_proof(
     candidate = bind(found, limit=ctx.config.package.manifest_limit, deadline=ctx.deadline)
     if isinstance(candidate, Unbound):
         proof = dataclasses.replace(refused("manifest", candidate.reason), detail=candidate.detail)
-        if memory is not None and not ctx.expired():
-            memory.note(path, key, proof)
+        _remember(ctx, memory, path, key, proof)
         return None, proof
     proof = engine.prove(candidate, ctx, snapshot=ctx.snapshot(), **floor)
-    if memory is not None and not ctx.expired():
-        memory.note(path, key, proof)
+    _remember(ctx, memory, path, key, proof)
     return candidate, under_visibility(proof, ctx.visibility)
+
+
+def _remember(
+    ctx: RunContext,
+    memory: OverLimitMemory | None,
+    path: str,
+    key: list[int] | None,
+    proof: ProofResult,
+) -> None:
+    if memory is None:
+        return
+    if not ctx.expired():
+        memory.note(path, key, proof)
+    elif not proof.proved:
+        memory.note_cut(path, key)
 
 
 def _reclaim_one(engine: Any, ctx: RunContext, candidate: Candidate, apply: bool) -> Outcome:
@@ -679,11 +734,11 @@ def _age_class(
         candidate, proof = _bound_proof(engine, ctx, found, memory, min_age=floor)
         if _cut_short(ctx, proof):
             _flush(report, kept)
-            _deferred(ctx, report, len(found_all) - position)
+            _cut(ctx, report, str(found.path), proof, len(found_all) - position)
             return None
         if proof.proved:
             proved.append(candidate)
-        else:
+        elif not _skip_cut(report, memory, str(found.path), proof):
             kept[str(found.path)] = proof
     proved.sort(key=lambda c: (engine.newest(c.path) or 0.0, str(c.path)))
     stop = _TrimStop(ctx)
@@ -755,6 +810,8 @@ def _budget(
             engine, ctx, found, memory, min_age=klass.budget_min_age_seconds
         )
         if _cut_short(ctx, proof):
+            kept.pop(path, None)
+            report.record(_cut_row(ctx, path, proof))
             break
         if not proof.proved:
             kept[path] = proof
@@ -822,7 +879,7 @@ def _process_class(engine: OwnerProcessClass, ctx: RunContext, report: ClassRepo
             broker_timeout=budget[0],
         )
         if budget[1] and _broker_timed_out(outcome):
-            _deferred(ctx, report, len(found_all) - position)
+            _cut(ctx, report, outcome.target, outcome.proof, len(found_all) - position)
             return
         if outcome.reclaimed:
             ctx.processes_changed()
@@ -1017,16 +1074,19 @@ def _purge_quarantine(
         return
     report = ClassReport(QuarantinePurge.name, QuarantinePurge.kind)
     owners = _purge_owners(config, roots)
+    memory = OverLimitMemory(config, QuarantinePurge.name)
     try:
         for apply in (True, False):
             chosen = sorted(path for path, applies in roots.items() if applies is apply)
             if chosen:
-                _path_class(QuarantinePurge(chosen, owners), ctx, report, apply, None)
+                _path_class(QuarantinePurge(chosen, owners), ctx, report, apply, None, memory)
         if ctx.dry_run:
             ctx.size_walk(report)
     except OSError as error:
         report.status = "failing"
         report.reason = f"{type(error).__name__}-{error.errno}"
+    else:
+        memory.save()
     result.classes.append(report.as_json())
     if report.status == "failing":
         result.outcome = "failing"
