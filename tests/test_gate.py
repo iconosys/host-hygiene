@@ -246,3 +246,71 @@ def test_given_a_deferred_pass_when_the_gate_defers_its_rerun_then_it_stays_defe
 
     assert ran == [{"pass": "fast", "outcome": "skipped-gate", "trigger": "deferred"}]
     assert trigger.read_deferred(config) == ["fast"]
+
+
+COUNTED_GATE = """
+import json, pathlib, sys
+count = pathlib.Path(sys.argv[1])
+seen = int(count.read_text()) if count.exists() else 0
+count.write_text(str(seen + 1))
+code = 0 if seen < int(sys.argv[2]) else 3
+print(json.dumps({"defer": code != 0, "verdict": "full-hold" if code else "clear",
+                  "hold": "io-pressure" if code else None}))
+raise SystemExit(code)
+"""
+
+TWO_CLASS_PASS = """
+[[class]]
+name = "scratch"
+kind = "owner-root"
+roots = ["tmp"]
+grace_seconds = 0
+
+[[class]]
+name = "scratch-two"
+kind = "owner-root"
+roots = ["tmp2"]
+grace_seconds = 0
+
+[[pass]]
+name = "fast"
+classes = ["scratch", "scratch-two"]
+every_seconds = 300
+on = ["session-end"]
+"""
+
+
+def test_given_a_gate_deferring_after_one_class_when_a_pass_runs_then_it_stops_at_the_next(
+    setup, children
+):
+    count = setup.tmp_path / "gate-count"
+    command = [_exe(), setup.script("counted_gate.py", COUNTED_GATE), toml_path(count), "1"]
+    setup.write(f"[gate]\ncommand = {json.dumps(command)}\ntimeout_seconds = 10\n" + TWO_CLASS_PASS)
+    root = _reclaimable(setup, children)
+    config = setup.load()
+
+    result = run.run_pass(config, "fast", follow_pressure=False)
+
+    assert not root.exists(), "the first class ran under the start-of-pass gate"
+    assert [row["class"] for row in result.classes] == ["scratch", "scratch-two"]
+    assert result.classes[1]["status"] == "deferred"
+    assert result.outcome == "partial-deferred"
+    assert result.reason == "gate-between-classes:gate-exit-3"
+    assert result.gate["defer"] is True
+    assert result.gate["verdict"] == "full-hold"
+    assert json.loads(run.cursor_path(config, "fast").read_text())["class_index"] == 1
+    assert count.read_text() == "2"
+
+
+def test_given_a_clear_gate_when_a_two_class_pass_runs_then_both_classes_walk(setup, children):
+    count = setup.tmp_path / "gate-count"
+    command = [_exe(), setup.script("counted_gate.py", COUNTED_GATE), toml_path(count), "9"]
+    setup.write(f"[gate]\ncommand = {json.dumps(command)}\ntimeout_seconds = 10\n" + TWO_CLASS_PASS)
+    root = _reclaimable(setup, children)
+
+    result = run.run_pass(setup.load(), "fast", follow_pressure=False)
+
+    assert result.outcome == "completed"
+    assert not root.exists()
+    assert all(row["status"] != "deferred" for row in result.classes)
+    assert count.read_text() == "2"

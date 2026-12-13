@@ -906,6 +906,18 @@ def _hold_at(
         result.classes.append({"class": rest, "status": "deferred"})
 
 
+def _gate_defers_between(config: Config, result: PassResult) -> bool:
+    """Re-read the gate before the next class. A pass that began before a hold walked every
+    class to its budget, because the gate was read only at its start; now a defer stops it at
+    the next class boundary, with the cursor left there for the next pass."""
+    gate = read_gate(config)
+    if gate is None or not gate.defer:
+        return False
+    result.gate = gate.as_json()
+    result.reason = result.reason or f"gate-between-classes:{gate.reason}"
+    return True
+
+
 def _classes(
     config: Config,
     pass_name: str,
@@ -938,6 +950,9 @@ def _classes(
         if yielded is not None and name in yielded[1]:
             result.classes.append({"class": name, "status": "skipped-busy"})
             continue
+        if index > start and _gate_defers_between(config, result):
+            _hold_at(config, pass_name, cursor, result, index, None, names[index:])
+            return
         if ctx.dry_run:
             ahead = [n for n in names[index:] if n not in skip]
             sized = sum(config.classes[n].kind in PURGE_KINDS for n in ahead)

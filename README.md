@@ -486,6 +486,12 @@ One reading overrides a deferring gate: when a `[[volume]]`'s free-space reading
 statvfs read as Pressure, no walk) puts it at the `critical` tier, the pass runs anyway, and its
 `gate` object and the stderr line record `overridden`.
 
+A pass with more than one class runs the gate again before each class after the first (new in
+0.2.21), so a hold set while a pass is walking stops it at the next class boundary instead of
+letting it walk to its time budget. A defer there records the pass `partial-deferred` with the
+reason `gate-between-classes:<gate reason>`, the classes it did not start as `deferred`, and
+the cursor at the first of them, so the next pass resumes there.
+
 `event KIND` runs the gate before it reads any owner root. When the gate defers, the event is
 still queued for the next pass to drain, no pass runs, and the result's `reason` is
 `skipped-gate`. A pass already queued as deferred stays queued after a `skipped-gate` run.
