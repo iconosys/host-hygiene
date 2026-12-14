@@ -247,14 +247,24 @@ def bind(
 class Outcome:
     target: str
     proof: ProofResult
-    action: Literal["removed", "planned", "kept", "deferred", "terminated", "killed", "error"]
+    action: Literal[
+        "removed",
+        "planned",
+        "kept",
+        "deferred",
+        "terminated",
+        "killed",
+        "error",
+        "quarantined",
+        "purged",
+    ]
     inodes: int = 0
     bytes_freed: int = 0
     moved_to: str | None = None
 
     @property
     def reclaimed(self) -> bool:
-        return self.action in ("removed", "terminated", "killed")
+        return self.action in ("removed", "terminated", "killed", "purged")
 
     def as_json(self) -> dict[str, object]:
         return {

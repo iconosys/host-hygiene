@@ -704,6 +704,12 @@ def _reclaim_one(
         return under_visibility(engine.prove(candidate, ctx, path=path), ctx.visibility)
 
     outcome = delete.reclaim(candidate, reprove, apply=apply)
+    if (
+        outcome.action == "removed"
+        and isinstance(engine, QuarantinePurge)
+        and delete.is_retained_holder(candidate.path)
+    ):
+        return dataclasses.replace(outcome, action="purged")
     if outcome.action != "kept" or not _cut_short(ctx, outcome.proof):
         return outcome
     if memory is not None:
