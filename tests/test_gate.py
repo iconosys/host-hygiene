@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 import pytest
 from conftest import OWNER_ROOT_PASS, cli_json, dead_owner_root, run_cli, toml_path
@@ -225,7 +226,16 @@ def test_given_no_gate_when_a_pass_runs_then_no_gate_command_is_spawned(
 
 @pytest.mark.parametrize(
     "table",
-    ['command = "gate"', "command = [1]", "timeout_seconds = 0", 'colour = "red"'],
+    [
+        'command = "gate"',
+        "command = [1]",
+        "timeout_seconds = 0",
+        "max_defer_seconds = 0",
+        "max_defer_seconds = -5",
+        'max_defer_seconds = "1h"',
+        "max_defer_seconds = inf",
+        'colour = "red"',
+    ],
 )
 def test_given_a_malformed_gate_table_when_config_loads_then_it_is_refused(setup, table):
     setup.write(f"[gate]\n{table}\n" + OWNER_ROOT_PASS)
@@ -316,3 +326,75 @@ def test_given_a_clear_gate_when_a_two_class_pass_runs_then_both_classes_walk(se
     assert not root.exists()
     assert all(row["status"] != "deferred" for row in result.classes)
     assert count.read_text() == "2"
+
+
+def _scheduled(setup, capsys) -> dict:
+    _, value = cli_json(capsys, "run", "--pass", "fast", "--scheduled", "--config", str(setup.file))
+    return value
+
+
+def test_given_a_gate_that_times_out_every_run_when_scheduled_runs_repeat_then_the_ceiling_runs_it(
+    setup, children, capsys
+):
+    _write(setup, _gate_command(setup, "0", "30"), timeout=0.5, extra="max_defer_seconds = 1\n")
+    root = _reclaimable(setup, children)
+
+    outcomes = []
+    for _ in range(6):
+        value = _scheduled(setup, capsys)
+        outcomes.append(value["outcome"])
+        if value["outcome"] != "skipped-gate":
+            break
+
+    assert outcomes[0] == "skipped-gate"
+    assert outcomes[-1] == "completed", outcomes
+    assert len(outcomes) <= 4, "a 0.5 s timeout against a 1 s ceiling runs by the fourth try"
+    assert not root.exists()
+    last = _history(setup)[-1]
+    assert last["outcome"] == "completed"
+    assert last["gate"]["reason"] == "timeout"
+    assert last["gate"]["overridden"] is True
+    assert last["gate"]["override"] == "defer-ceiling"
+
+
+def test_given_a_holding_gate_and_no_ceiling_key_when_the_default_ceiling_passes_then_it_runs_once(
+    setup, children, capsys, monkeypatch
+):
+    _write(setup, _gate_command(setup, "3"))
+    root = _reclaimable(setup, children)
+
+    assert _scheduled(setup, capsys)["outcome"] == "skipped-gate"
+    assert _scheduled(setup, capsys)["outcome"] == "skipped-gate", "a HOLD under the ceiling defers"
+    assert root.exists()
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 3600)
+
+    ran = _scheduled(setup, capsys)
+    _, _, err = run_cli(capsys, "run", "--pass", "fast", "--scheduled", "--config", str(setup.file))
+
+    assert ran["outcome"] == "completed"
+    assert ran["gate"]["override"] == "defer-ceiling"
+    assert not root.exists()
+    assert _history(setup)[-1]["outcome"] == "skipped-gate", (
+        "the run that cleaned starts a new deferral window"
+    )
+    assert "gate deferred" in err
+
+
+def test_given_a_pass_past_the_ceiling_when_the_gate_holds_between_classes_then_every_class_runs(
+    setup, children, capsys
+):
+    command = _gate_command(setup, "3")
+    setup.write(
+        f"[gate]\ncommand = {json.dumps(command)}\ntimeout_seconds = 10\nmax_defer_seconds = 0.5\n"
+        + TWO_CLASS_PASS
+    )
+    _reclaimable(setup, children)
+    assert _scheduled(setup, capsys)["outcome"] == "skipped-gate"
+    time.sleep(0.6)
+
+    ran = _scheduled(setup, capsys)
+
+    assert ran["outcome"] == "completed"
+    walked = {row["class"]: row["status"] for row in ran["classes"]}
+    assert walked["scratch"] == walked["scratch-two"] == "completed"

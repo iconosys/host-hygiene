@@ -146,6 +146,7 @@ class GateRead:
     verdict: str | None
     hold: str | None
     overridden: bool = False
+    override: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -175,7 +176,30 @@ def _storage_critical(config: Config, now: float) -> bool:
     return False
 
 
-def read_gate(config: Config) -> GateRead | None:
+def _deferring_since(config: Config, pass_name: str) -> float | None:
+    """When the pass's current run of skipped-gate records began: the first skipped-gate run
+    after the last run that was not skipped, or None when the pass is not deferring."""
+    since = None
+    for record in history.recent(mechanism(pass_name), root=history_root(config)).records:
+        outcome = str(record.get("outcome", ""))
+        if not outcome.startswith("skipped-"):
+            since = None
+        elif outcome == SKIPPED_GATE and since is None:
+            since = float(record.get("started") or record.get("ended") or 0)
+    return since
+
+
+def _past_ceiling(config: Config, pass_name: str | None, now: float) -> bool:
+    if pass_name is None:
+        return False
+    since = _deferring_since(config, pass_name)
+    return since is not None and now - since >= config.gate.max_defer_seconds
+
+
+def read_gate(config: Config, pass_name: str | None = None) -> GateRead | None:
+    """Run the [gate] command. With *pass_name*, a defer is overridden once that pass has been
+    skipped by the gate for max_defer_seconds, so a gate that holds or times out on every run
+    delays a pass but never starves it."""
     if not config.gate.command:
         return None
     result = process.run_command(config.gate.command, timeout=config.gate.timeout_seconds)
@@ -188,10 +212,16 @@ def read_gate(config: Config) -> GateRead | None:
         fields.get("verdict"),
         fields.get("hold"),
     )
-    if read.defer and _storage_critical(config, time.time()):
-        read = dataclasses.replace(read, defer=False, overridden=True)
+    now = time.time()
+    if read.defer and _storage_critical(config, now):
+        read = dataclasses.replace(read, defer=False, overridden=True, override="critical-tier")
+    elif read.defer and _past_ceiling(config, pass_name, now):
+        read = dataclasses.replace(read, defer=False, overridden=True, override="defer-ceiling")
     if read.defer or read.overridden:
-        action = "overridden at the critical tier" if read.overridden else "deferred"
+        action = {
+            "critical-tier": "overridden at the critical tier",
+            "defer-ceiling": "overridden at the defer ceiling",
+        }.get(read.override, "deferred")
         print(
             f"host-hygiene: gate {action}: exit={code} reason={read.reason}"
             f" verdict={read.verdict} hold={read.hold}",
@@ -982,7 +1012,7 @@ def _gate_defers_between(config: Config, result: PassResult) -> bool:
     """Re-read the gate before the next class. A pass that began before a hold walked every
     class to its budget, because the gate was read only at its start; now a defer stops it at
     the next class boundary, with the cursor left there for the next pass."""
-    gate = read_gate(config)
+    gate = read_gate(config, result.pass_name)
     if gate is None or not gate.defer:
         return False
     result.gate = gate.as_json()
@@ -1172,7 +1202,7 @@ def _locked_pass(
     budget: float,
     yielded: tuple[str, frozenset[str]] | None = None,
 ) -> PassResult:
-    gate = read_gate(config)
+    gate = read_gate(config, pass_name)
     if gate is not None:
         result.gate = gate.as_json()
         if gate.defer:
