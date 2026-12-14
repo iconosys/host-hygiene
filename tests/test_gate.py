@@ -396,4 +396,5 @@ def test_given_a_pass_past_the_ceiling_when_the_gate_holds_between_classes_then_
     ran = _scheduled(setup, capsys)
 
     assert ran["outcome"] == "completed"
-    assert [row["status"] for row in ran["classes"]] == ["completed", "completed"]
+    walked = {row["class"]: row["status"] for row in ran["classes"]}
+    assert walked["scratch"] == walked["scratch-two"] == "completed"

@@ -161,6 +161,7 @@ top_processes = 5
 [gate]                      # optional: a host-wide maintenance gate, see The gate
 command = []                # argv run before each pass, event pass and status; 0 runs
 timeout_seconds = 10        # a gate past this defers; > 0
+max_defer_seconds = 3600    # a pass the gate has skipped this long runs anyway; > 0
 
 [[root]]                    # a directory classes may clean inside
 name = "tmp"
@@ -484,7 +485,18 @@ JSON is recorded, never read for the decision. The same line goes to stderr.
 
 One reading overrides a deferring gate: when a `[[volume]]`'s free-space reading (the same
 statvfs read as Pressure, no walk) puts it at the `critical` tier, the pass runs anyway, and its
-`gate` object and the stderr line record `overridden`.
+`gate` object and the stderr line record `overridden`, with `override` set to `critical-tier`.
+
+A deferral is bounded (new in 0.2.23). A gate that holds, or times out, on every run would
+otherwise defer a pass forever, so once a pass's history shows it skipped by the gate for
+`max_defer_seconds` (3600 by default) the pass runs anyway, and its `gate` object records
+`overridden` with `override` set to `defer-ceiling`. The window starts at the first
+`skipped-gate` run after the pass last ran; other `skipped-*` outcomes do not end it, and any run
+that walks does, so the next defer starts a new window. A timeout still defers: the gate fails
+closed, and the ceiling, not the timeout, is what keeps a slow gate from starving a pass. A
+missing `max_defer_seconds` uses the default; a value that is not a finite number above 0 is
+refused with the rest of the config. `status` and `event KIND` never apply the ceiling: only a
+pass run does.
 
 A pass with more than one class runs the gate again before each class after the first (new in
 0.2.22), so a hold set while a pass is walking stops it at the next class boundary instead of

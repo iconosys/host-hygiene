@@ -69,8 +69,9 @@ TOP_KEYS = {
     "vars",
     "gate",
 }
-GATE_KEYS = {"command", "timeout_seconds"}
+GATE_KEYS = {"command", "timeout_seconds", "max_defer_seconds"}
 DEFAULT_GATE_TIMEOUT_SECONDS = 10.0
+DEFAULT_GATE_MAX_DEFER_SECONDS = 3600.0
 MEMORY_KEYS = {"available_min_pct", "swap_max_pct", "top_processes"}
 PACKAGE_KEYS = {
     "apply",
@@ -251,6 +252,7 @@ class Memory:
 class Gate:
     command: tuple[str, ...] = ()
     timeout_seconds: float = DEFAULT_GATE_TIMEOUT_SECONDS
+    max_defer_seconds: float = DEFAULT_GATE_MAX_DEFER_SECONDS
 
 
 @dataclass(frozen=True)
@@ -772,7 +774,11 @@ def _gate(check: _Checker, raw: object, expand: _Expander) -> Gate:
     if not _number(timeout) or not 0 < timeout < math.inf:
         check.add("[gate] timeout_seconds must be a finite number > 0")
         timeout = DEFAULT_GATE_TIMEOUT_SECONDS
-    return Gate(tuple(expand(v, "[gate] command") for v in command), float(timeout))
+    ceiling = table.get("max_defer_seconds", DEFAULT_GATE_MAX_DEFER_SECONDS)
+    if not _number(ceiling) or not 0 < ceiling < math.inf:
+        check.add("[gate] max_defer_seconds must be a finite number > 0")
+        ceiling = DEFAULT_GATE_MAX_DEFER_SECONDS
+    return Gate(tuple(expand(v, "[gate] command") for v in command), float(timeout), float(ceiling))
 
 
 def _seconds(check: _Checker, raw: dict, key: str, default: float, where: str, *, zero: bool):
