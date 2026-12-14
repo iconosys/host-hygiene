@@ -21,7 +21,12 @@ import psutil
 
 from host_hygiene import measure, owner, policy, process, proof, state
 from host_hygiene.config import ClassConfig, Config, source_line
-from host_hygiene.delete import QUARANTINE_DIR, allocated_bytes
+from host_hygiene.delete import (
+    QUARANTINE_DIR,
+    allocated_bytes,
+    is_retained_holder,
+    retention_deadline,
+)
 from host_hygiene.proof import (
     PROVED,
     Candidate,
@@ -245,6 +250,8 @@ class ClassReport:
     status: str = "completed"
     reason: str = ""
     reclaimed: int = 0
+    quarantined: int = 0
+    purged: int = 0
     bytes_freed: int = 0
     would_remove: int = 0
     deferred: int = 0
@@ -264,9 +271,13 @@ class ClassReport:
             self.plan.append(outcome.target)
         elif outcome.action == "deferred":
             self.deferred += 1
+        elif outcome.action == "quarantined":
+            self.quarantined += 1
         elif outcome.reclaimed:
             self.reclaimed += 1
             self.bytes_freed += outcome.bytes_freed
+            if outcome.action == "purged":
+                self.purged += 1
         else:
             self.refused[f"{outcome.proof.stage}/{outcome.proof.reason}"] += 1
             if outcome.action == "error":
@@ -297,6 +308,8 @@ class ClassReport:
             "status": self.status,
             "reason": self.reason,
             "reclaimed": self.reclaimed,
+            **({"quarantined": self.quarantined} if self.quarantined else {}),
+            **({"purged": self.purged} if self.kind == "quarantine" else {}),
             "bytes_freed": self.bytes_freed,
             "would_remove": self.would_remove,
             "deferred": self.deferred,
@@ -630,7 +643,13 @@ class QuarantinePurge:
         snapshot: ResidencySnapshot | None = None,
     ) -> ProofResult:
         where = path or candidate.path
-        if path is None:
+        if is_retained_holder(candidate.path):
+            until = retention_deadline(where)
+            if until is None:
+                return refused("age", "retention-unknown")
+            if ctx.now < until:
+                return refused("age", "within-retention")
+        elif path is None:
             newest = _quarantined_at(where, ctx.deadline)
             if newest is None:
                 return refused("age", "unknown")

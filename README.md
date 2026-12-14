@@ -674,6 +674,28 @@ residency and flock proofs run again. The purge is reported as the `quarantine-p
 and follows the `apply` setting of the classes that cover the root: a root covered only by
 `apply = false` classes gets a plan and no delete.
 
+Python callers can pass a positive, finite `retain_seconds` to `delete.reclaim` or
+`delete.reclaim_group`. For example, `delete.reclaim(candidate, reprove, apply=True,
+retain_seconds=86400)` holds the candidate for 24 hours. Supply the same proof and veto
+checks in `reprove` for both the original location and the location inside quarantine.
+The default `None` preserves immediate removal after a successful re-proof.
+`apply=False` still only plans the operation.
+
+A successful hold returns `action="quarantined"` with zero bytes freed. `moved_to` points
+to the retained entry, or to the holder directory for a group. The holder's
+`retention.json` records `quarantined_at` and `retain_until` as Unix timestamps, plus each
+entry's original absolute path, name within the holder, and allocated bytes for
+non-directory entries. To restore, pause cleanup for that root, locate the entry using
+the record, and move it to its original path with a no-overwrite rename. On GNU/Linux,
+use `mv -nT -- "$held_entry" "$original_path"` and verify the entry moved. If the original
+path already exists, leave it intact and choose an unused recovery path.
+
+The `quarantine-purge` class considers a retained holder at its recorded deadline and
+still requires its existing purge proofs. The pass must cover the quarantine root.
+An incomplete retention record stays available for manual recovery. A completed purge
+of a retained holder reports `action="purged"` and increments `purged` and `reclaimed`
+by one holder. Quarantining an entry does not count as reclaiming space.
+
 The purge also proves every owner record inside a leftover dead past grace (new in 0.2.2), at
 the age check and again at the re-proof inside the delete. It walks the whole leftover, the
 holder's own top included, with no depth limit, following no symlink, staying on its device and

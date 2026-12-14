@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import json
+import math
 import os
 import stat
 import sys
@@ -16,7 +18,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn
 
-from host_hygiene import process
+from host_hygiene import process, state
 from host_hygiene.proof import (
     Candidate,
     Identity,
@@ -35,6 +37,8 @@ QUARANTINE_DIR = ".host-hygiene-quarantine"
 QUARANTINE_MODE = 0o700
 BLOCK_BYTES = 512
 HOLDER_PREFIX = "q"
+RETAINED_PREFIX = "q-retained"
+RETENTION_RECORD = "retention.json"
 SHARING_RETRY_SECONDS = 0.2
 CHANGED = "changed-after-proof"
 HOLDER_MOVED = "holder-moved"
@@ -586,19 +590,24 @@ def _entry(tree, parent, name: str, manifest: frozenset[Identity], device: int):
     return info, identity
 
 
-def _verify(tree, parent, name: str, manifest: frozenset[Identity], device: int) -> int:
+def _verify(tree, parent, name: str, manifest: frozenset[Identity], device: int) -> tuple[int, int]:
     info, identity = _entry(tree, parent, name, manifest, device)
     count = 1
+    size = 0
     if _is_dir(info):
         ref = tree.open_dir(parent, name)
         try:
             if tree.ref_identity(ref) != identity:
                 raise _Changed()
             for child in tree.listdir(ref):
-                count += _verify(tree, ref, child, manifest, device)
+                child_count, child_size = _verify(tree, ref, child, manifest, device)
+                count += child_count
+                size += child_size
         finally:
             tree.close(ref)
-    return count
+    else:
+        size = allocated_bytes(info)
+    return count, size
 
 
 def _grant(fd: int, identity: Identity, device: int, bits: int) -> int | None:
@@ -722,13 +731,63 @@ def _kept(target: str, stage: str, reason: str, detail: str = "", moved_to=None)
     return Outcome(target, proof, "kept", moved_to=moved_to)
 
 
+def is_retained_holder(path: Path) -> bool:
+    return path.name.startswith(f"{RETAINED_PREFIX}-")
+
+
+def retention_deadline(holder: Path) -> float | None:
+    record = holder / RETENTION_RECORD
+    try:
+        if not _is_dir(holder.lstat()):
+            return None
+        info = record.lstat()
+        if not stat.S_ISREG(info.st_mode) or is_reparse(info):
+            return None
+        value = state.read_json(record).value or {}
+        start, end = value.get("quarantined_at"), value.get("retain_until")
+        if type(start) in (float, int) and type(end) in (float, int):
+            if math.isfinite(start) and math.isfinite(end) and start < end:
+                return end
+    except (OSError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def _write_retention(tree, holder, held: Identity, value: dict) -> bool:
+    try:
+        pin = tree.pin(holder, held)
+    except _MoveRefused:
+        return False
+    try:
+        directory = (
+            Path(f"/proc/self/fd/{pin}")
+            if isinstance(tree, _FdTree) and sys.platform.startswith("linux")
+            else Path(tree.pin_path(pin))
+        )
+        record = directory / RETENTION_RECORD
+        # Each new holder publishes an intent and then a completed record. The purge and
+        # the operator see either whole record, even if the writer is interrupted.
+        staging = directory / f".retention-{uuid.uuid4().hex}.staging"
+        with staging.open("x", encoding="utf-8") as handle:
+            json.dump(value, handle, sort_keys=True)
+        state.replace_file(staging, record)
+        return True
+    except (OSError, ValueError):
+        return False
+    finally:
+        tree.unpin(pin)
+
+
 def reclaim(
     candidate: Candidate,
     reprove: Callable[[Path], ProofResult],
     *,
     apply: bool,
+    retain_seconds: float | None = None,
 ) -> Outcome:
-    return reclaim_group([candidate], lambda paths: reprove(paths[0]), apply=apply)
+    return reclaim_group(
+        [candidate], lambda paths: reprove(paths[0]), apply=apply, retain_seconds=retain_seconds
+    )
 
 
 def reclaim_group(
@@ -736,7 +795,10 @@ def reclaim_group(
     reprove: Callable[[list[Path]], ProofResult],
     *,
     apply: bool,
+    retain_seconds: float | None = None,
 ) -> Outcome:
+    if retain_seconds is not None and (not math.isfinite(retain_seconds) or retain_seconds <= 0):
+        raise ValueError("retain_seconds must be positive and finite")
     first = members[0]
     target = str(first.path)
     if not all(member.bound for member in members):
@@ -747,14 +809,16 @@ def reclaim_group(
         contained = check_containment(member.path, member.root)
         if not contained.ok:
             return _kept(target, "containment", contained.reason)
-    if not apply:
+    if not apply or retain_seconds is not None:
         proof = reprove([member.path for member in members])
-        return Outcome(target, proof, "planned" if proof.proved else "kept")
+        if not apply or not proof.proved:
+            return Outcome(target, proof, "planned" if proof.proved else "kept")
     tree = _FdTree() if _dir_fd_supported() else _PathTree()
     real_root = os.path.realpath(first.root)
     parent = root = quarantine = holder = None
     grants = [_RootGrant() for _ in members]
     removing = False
+    intent = None
     try:
         parent = tree.open_path(str(first.path.parent))
         for member in members:
@@ -766,12 +830,23 @@ def reclaim_group(
         if tree.ref_identity(root) != contained.identity:
             return _kept(target, "identity", CHANGED)
         quarantine, quarantined = _open_quarantine(tree, root, contained.device)
-        holder, hname, held = tree.isolation(quarantine, HOLDER_PREFIX)
+        prefix = HOLDER_PREFIX if retain_seconds is None else RETAINED_PREFIX
+        holder, hname, held = tree.isolation(quarantine, prefix)
         chain = ((root, QUARANTINE_DIR, quarantined), (quarantine, hname, held))
         backs = [
             _Back(tree, holder, uuid.uuid4().hex, parent, member, member.path.name, target)
             for member in members
         ]
+        moved = [Path(real_root) / QUARANTINE_DIR / hname / back.qname for back in backs]
+        if retain_seconds is not None:
+            entries = [
+                {"original_path": str(back.candidate.path), "name": back.qname} for back in backs
+            ]
+            # Write-ahead restore information survives interruption during the moves or re-proof.
+            # The purge keeps an incomplete record for manual recovery.
+            if not _write_retention(tree, holder, held, {"entries": entries}):
+                return _kept(target, "quarantine", "retention-record-unwritable")
+            intent = holder, tree.identity(holder, RETENTION_RECORD)
         for position, (back, grant) in enumerate(zip(backs, grants, strict=True)):
             try:
                 kept = _move_to_holder(back, held, chain, grant, contained.device)
@@ -790,25 +865,39 @@ def reclaim_group(
                 if kept is not None:
                     return _first_left([kept, *_back_all(backs[:position], tree, held)])
                 continue
-            return _undo(backs[:position], tree, quarantine, hname, held, kept)
-        moved = [Path(real_root) / QUARANTINE_DIR / hname / back.qname for back in backs]
+            return _undo(backs[:position], tree, quarantine, hname, held, kept, intent)
         for back, path in zip(backs, moved, strict=True):
             if tree.identity(holder, back.qname) != back.candidate.identity:
                 return Outcome(str(path), refused("identity", CHANGED), "kept")
         proof = _reprove_held(tree, holder, backs, moved, reprove)
         if not proof.proved:
-            return _undo(backs, tree, quarantine, hname, held, Outcome(target, proof, "kept"))
+            return _undo(
+                backs, tree, quarantine, hname, held, Outcome(target, proof, "kept"), intent
+            )
         for back, path in zip(backs, moved, strict=True):
             if tree.identity(holder, back.qname) != back.candidate.identity:
                 return Outcome(str(path), refused("identity", CHANGED), "kept")
         if not _holder_intact(tree, chain):
             return _first_left(_back_all(backs, tree, held))
-        inodes = sum(
-            [
-                _verify(tree, holder, back.qname, back.candidate.manifest, contained.device)
-                for back in backs
-            ]
-        )
+        verified = [
+            _verify(tree, holder, back.qname, back.candidate.manifest, contained.device)
+            for back in backs
+        ]
+        inodes = sum(count for count, _ in verified)
+        if retain_seconds is not None:
+            now = time.time()
+            # Round very small positive intervals up to a representable future deadline.
+            until = max(now + retain_seconds, math.nextafter(now, math.inf))
+            for entry, (_, size) in zip(entries, verified, strict=True):
+                entry["size_bytes"] = size
+            record = {"quarantined_at": now, "retain_until": until, "entries": entries}
+            if not _write_retention(tree, holder, held, record):
+                kept = _kept(target, "quarantine", "retention-record-unwritable")
+                return _undo(backs, tree, quarantine, hname, held, kept, intent)
+            if not _holder_intact(tree, chain):
+                return _first_left(_back_all(backs, tree, held))
+            location = moved[0] if len(moved) == 1 else moved[0].parent
+            return Outcome(target, proof, "quarantined", inodes, moved_to=str(location))
         removing = True
         freed = 0
         for back in backs:
@@ -847,7 +936,9 @@ def _back_all(backs: Sequence[_Back], tree, held: Identity) -> list[Outcome]:
     ]
 
 
-def _undo(backs: Sequence[_Back], tree, quarantine, hname: str, held: Identity, kept: Outcome):
+def _undo(
+    backs: Sequence[_Back], tree, quarantine, hname: str, held: Identity, kept: Outcome, intent=None
+):
     left = None
     for back in backs:
         try:
@@ -863,6 +954,10 @@ def _undo(backs: Sequence[_Back], tree, quarantine, hname: str, held: Identity, 
             left = _kept(kept.target, *failed, location)
     if left is not None:
         return left
+    if intent is not None:
+        holder, identity = intent
+        with contextlib.suppress(_Changed, OSError):
+            tree.delete(holder, RETENTION_RECORD, identity, False)
     _drop_holder(tree, quarantine, hname, held)
     return kept
 
