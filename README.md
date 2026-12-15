@@ -30,7 +30,7 @@ Its only runtime dependencies are `psutil` and `platformdirs`.
 Or from a tagged release, without a checkout. Each `vX.Y.Z` tag has a GitHub Release carrying the wheel and the sdist:
 
 ```sh
-uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.24"
+uv tool install "git+https://github.com/sergeiwallace/host-hygiene@v0.2.25"
 ```
 
 ## Releasing
@@ -358,10 +358,13 @@ Class kinds:
   `act_pct - exit_margin_pct`). With no shortfall the class records `skipped-not-needed`; with
   an unknown reading it records `skipped-unknown-reading` and why. `config check` refuses
   `{shortfall_bytes}` without a `volume` key. `busy_output` lists regular expressions for the
-  tool's own report that another process holds what it needs: when the command exits non-zero
-  and its stderr matches one, the class records `skipped-busy` instead of `failing`, the pass
-  goes on to its next class and ends `partial-deferred`, and the next scheduled pass tries
-  again. Any other non-zero exit, a timeout or a command that cannot start is still `failing`.
+  tool's own report that another process holds what it needs: when the command exits non-zero,
+  or reaches `timeout_seconds` still waiting, and its stderr matches one, the class records
+  `skipped-busy` instead of `failing`, the pass goes on to its next class and ends
+  `partial-deferred`, and the next scheduled pass tries again. A tool that waits on a lock
+  longer than the class timeout (uv waits 300 s by default) therefore needs a pattern for the
+  line it prints when it starts waiting. Any other non-zero exit or timeout, and a command that
+  cannot start, is still `failing`.
   `target` (new in 0.2.0) is `act`, the default and the behaviour above, or `trim`: the class
   then runs while its volume is at or above `trim_pct`, with `{shortfall_bytes}` measured down
   to the trim exit, and records `skipped-not-needed` below `trim_pct`. `config check` refuses

@@ -1582,7 +1582,7 @@ class ToolCommandClass:
             report.status = "failing"
             report.reason = result.reason or f"exit-{result.returncode}"
             report.command["stderr"] = result.stderr_excerpt
-            if result.returncode is not None and _busy(self.klass, result.stderr):
+            if not result.reason.startswith("spawn-") and _busy(self.klass, result.stderr):
                 report.status, report.reason = "skipped-busy", "busy"
         return report
 
