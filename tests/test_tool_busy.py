@@ -167,3 +167,65 @@ def test_given_uv_busy_and_a_later_class_failing_when_daily_runs_then_the_later_
     assert value["outcome"] == "failing"
     assert value["reason"] == "after:exit-3"
     assert _class(value, "uv-cache")["status"] == "skipped-busy"
+
+
+UV_WAITING = (
+    "Cache is currently in-use, waiting for other uv processes to finish "
+    "(use `--force` to override)\n"
+)
+WAITING_PATTERN = r"Cache is currently in-use, waiting for other uv processes"
+
+
+def _waiting_config(setup, *, busy: bool) -> None:
+    uv = setup.script(
+        "uv.py",
+        f"""
+        import sys, time
+        sys.stderr.write({UV_WAITING!r})
+        sys.stderr.flush()
+        time.sleep(30)
+        """,
+    )
+    busy_line = f'busy_output = ["{WAITING_PATTERN}"]' if busy else ""
+    setup.write(
+        f"""
+        [[class]]
+        name = "uv-cache"
+        kind = "tool-command"
+        run = ["{_exe()}", "{uv}", "cache", "prune"]
+        timeout_seconds = 2
+        {busy_line}
+
+        [[pass]]
+        name = "daily"
+        classes = ["uv-cache"]
+        every_seconds = 86400
+        """
+    )
+
+
+def test_given_uv_still_waiting_for_the_lock_at_the_class_timeout_when_daily_runs_then_it_is_busy(
+    setup, capsys
+):
+    _waiting_config(setup, busy=True)
+
+    code, value = _daily(setup, capsys)
+
+    assert code == 0
+    assert value["outcome"] == "partial-deferred"
+    row = _class(value, "uv-cache")
+    assert row["status"] == "skipped-busy"
+    assert row["reason"] == "busy"
+    assert row["command"]["reason"] == "timeout"
+
+
+def test_given_a_timeout_whose_output_matches_no_busy_pattern_when_daily_runs_then_it_fails(
+    setup, capsys
+):
+    _waiting_config(setup, busy=False)
+
+    code, value = _daily(setup, capsys)
+
+    assert code == 1
+    assert value["outcome"] == "failing"
+    assert value["reason"] == "uv-cache:timeout"
