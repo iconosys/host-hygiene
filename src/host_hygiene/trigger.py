@@ -223,14 +223,19 @@ def _move(source: Path, target: Path) -> bool:
 def _due(config: Config, kinds: set[str], ran: set[str], now: float) -> list[tuple[str, str]]:
     install = INSTALL in kinds
     deferred = [] if install else read_deferred(config)
-    due = [(name, DEFERRED) for name in deferred if name in config.passes]
+    due = [
+        (name, DEFERRED)
+        for name in deferred
+        if name in config.passes
+        and not ("pressure" in kinds and "pressure" in config.passes[name].on)
+    ]
     hook = state.backend(config) == "hook" and not install
     for item in config.passes.values():
         if item.name in ran or any(name == item.name for name, _ in due):
             continue
         matched = sorted(kinds & set(item.on))
         if matched:
-            due.append((item.name, matched[0]))
+            due.append((item.name, "pressure" if "pressure" in matched else matched[0]))
         elif hook and health.overdue(config, item, now):
             due.append((item.name, HOOK_DUE))
     return due
@@ -373,6 +378,7 @@ def drain(
                 # busy or held by pre_run, which pressure deliberately bypasses.
                 pressure_for_skip = (
                     skip is not None
+                    and skip in config.passes
                     and "pressure" in kinds
                     and "pressure" in config.passes[skip].on
                 )

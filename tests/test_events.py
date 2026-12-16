@@ -147,6 +147,19 @@ def test_scheduled_busy_pass_does_not_discard_queued_pressure(setup, capsys):
     assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+def test_pressure_takes_precedence_when_events_are_coalesced(setup, deferred):
+    setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["install", "pressure"]'))
+    config = setup.load()
+    root = trigger.events_root(config)
+    if deferred:
+        trigger.state.write_json(trigger.deferred_path(config), ["fast"])
+    for kind in ("pressure",) if deferred else ("install", "pressure"):
+        trigger._persist(kind, "test", root, time.time())
+    _, results = trigger.drain(config, budget=10, wait=False)
+    assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
+
+
 def _three_pass_config(setup) -> None:
     script = _counting_command(setup, "count")
     passes = "".join(
