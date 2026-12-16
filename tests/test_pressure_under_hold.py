@@ -215,6 +215,32 @@ def test_given_a_dry_run_with_a_volume_at_act_when_it_runs_then_nothing_is_delet
     assert [r["pressure"] for r in _history(setup, "fast")] == [True]
 
 
+def test_given_a_held_pass_with_readable_hysteresis_then_pressure_pass_runs(
+    setup, children, monkeypatch, capsys
+):
+    _write(setup, 75)
+    relief_root = setup.tmp_path / "relief"
+    over = measure.QuotaReading("ok", "user", 0, used_bytes=92, soft_bytes=100)
+    monkeypatch.setattr(measure, "read", lambda path: _quota_reading(path, over))
+    _run(capsys, setup)
+    first_count = len(_history(setup, "relief"))
+
+    child = children.start()
+    relief = owner.create_root(relief_root, label="u", pid=child.pid, producer="test")
+    children.stop(child)
+    within_margin = measure.QuotaReading("ok", "user", 0, used_bytes=88, soft_bytes=100)
+    monkeypatch.setattr(measure, "read", lambda path: _quota_reading(path, within_margin))
+
+    code, value = _run(capsys, setup)
+
+    assert code == 0
+    assert value["outcome"] == "held"
+    assert value["volumes"][0]["tier"] == "act"
+    assert value["pressure"] is True
+    assert not relief.exists()
+    assert len(_history(setup, "relief")) == first_count + 1
+
+
 def test_given_a_held_pass_whose_act_is_now_unreadable_when_it_runs_then_no_pressure_pass_runs(
     setup, children, monkeypatch, capsys
 ):
