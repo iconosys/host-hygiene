@@ -377,14 +377,35 @@ on = ["install"]
 
 
 def test_given_an_install_event_that_names_no_owner_then_it_gets_the_budget_alone(
-    setup, capsys, state_io
+    setup, capsys, monkeypatch
 ):
     budget = 1.0 * TIME_SCALE
     _budget_split_config(setup, grace=3 * budget, budget=budget)
+    deadlines = []
+    deferred_at = []
+    grace_waits = []
+    run_due = trigger._run_due
+    defer = trigger._defer
+    wait_for_grace = trigger._wait_for_grace
 
-    started = time.monotonic()
+    def observe_due(config, due, ran, deadline, results):
+        deadlines.append(deadline)
+        return run_due(config, due, ran, deadline, results)
+
+    def observe_defer(config, name, kind, reason="event-budget"):
+        deferred_at.append(time.monotonic())
+        return defer(config, name, kind, reason)
+
+    def observe_grace(items, allowance):
+        waited = wait_for_grace(items, allowance)
+        grace_waits.append(waited)
+        return waited
+
+    monkeypatch.setattr(trigger, "_run_due", observe_due)
+    monkeypatch.setattr(trigger, "_defer", observe_defer)
+    monkeypatch.setattr(trigger, "_wait_for_grace", observe_grace)
+
     code, value = cli_json(capsys, "event", "install", "--config", str(setup.file))
-    elapsed = time.monotonic() - started - state_io.seconds
 
     assert code == 0
     outcomes = [p["outcome"] for p in value["passes"]]
@@ -398,7 +419,9 @@ def test_given_an_install_event_that_names_no_owner_then_it_gets_the_budget_alon
         + ["partial-deferred"] * cut
         + ["deferred"] * (INSTALL_PASSES - done - cut)
     )
-    assert elapsed < budget + SLOW_SECONDS + 0.5 * TIME_SCALE
+    assert len(deadlines) == 1
+    assert grace_waits == [0.0]
+    assert deferred_at and all(when >= deadlines[0] for when in deferred_at)
 
 
 def test_given_a_named_owner_event_then_its_wait_is_added_to_the_budget(setup, children, capsys):

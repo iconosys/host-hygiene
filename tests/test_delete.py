@@ -311,7 +311,7 @@ def test_given_an_entry_created_at_the_original_name_during_the_restore_then_it_
         _bound(victim, root), lambda _path: refused("residency", "resident"), apply=True
     )
 
-    assert len(pins) >= 2, outcome.as_json()
+    assert len(pins) == 3, outcome.as_json()
     assert outcome.action == "kept"
     assert outcome.proof.reason == "restore-target-exists"
     assert os.listdir(victim) == []
