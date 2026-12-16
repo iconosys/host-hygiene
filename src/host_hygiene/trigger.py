@@ -369,7 +369,14 @@ def drain(
                 waited += _wait_for_grace(items, allowance)
                 deadline = min(started + waited + budget, ceiling)
                 kinds = {item["kind"] for item in items if isinstance(item.get("kind"), str)}
-                ran: set[str] = set() if skip is None else {skip}
+                # A scheduled pass cannot stand in for a pressure event: it may be
+                # busy or held by pre_run, which pressure deliberately bypasses.
+                pressure_for_skip = (
+                    skip is not None
+                    and "pressure" in kinds
+                    and "pressure" in config.passes[skip].on
+                )
+                ran: set[str] = set() if skip is None or pressure_for_skip else {skip}
                 due = _due(config, kinds, ran, time.time() if now is None else now)
                 if _run_due(config, due, ran, deadline, results):
                     return status, results

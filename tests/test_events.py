@@ -129,6 +129,24 @@ def test_pressure_event_is_retained_when_its_pass_is_busy(setup):
     assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
 
 
+def test_scheduled_busy_pass_does_not_discard_queued_pressure(setup, capsys):
+    from host_hygiene.state import single_flight
+
+    setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["pressure"]'))
+    config = setup.load()
+    trigger._persist("pressure", "test", trigger.events_root(config), time.time())
+    with single_flight(run._lock(config, "fast")) as held:
+        assert held
+        _, value = cli_json(
+            capsys, "run", "--pass", "fast", "--scheduled", "--config", str(setup.file)
+        )
+    assert value["outcome"] == "skipped-busy"
+    assert list((trigger.events_root(config) / "pending").iterdir())
+    time.sleep(1.05)
+    _, results = trigger.drain(config, budget=10, wait=False)
+    assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
+
+
 def _three_pass_config(setup) -> None:
     script = _counting_command(setup, "count")
     passes = "".join(
