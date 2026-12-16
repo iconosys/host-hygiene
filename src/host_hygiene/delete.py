@@ -819,6 +819,7 @@ def reclaim_group(
     grants = [_RootGrant() for _ in members]
     removing = False
     intent = None
+    moves_complete = False
     try:
         parent = tree.open_path(str(first.path.parent))
         for member in members:
@@ -866,6 +867,7 @@ def reclaim_group(
                     return _first_left([kept, *_back_all(backs[:position], tree, held)])
                 continue
             return _undo(backs[:position], tree, quarantine, hname, held, kept, intent)
+        moves_complete = True
         for back, path in zip(backs, moved, strict=True):
             if tree.identity(holder, back.qname) != back.candidate.identity:
                 return Outcome(str(path), refused("identity", CHANGED), "kept")
@@ -904,6 +906,11 @@ def reclaim_group(
             freed += _remove(tree, holder, back.qname, back.candidate.manifest, contained.device)
         _drop_holder(tree, quarantine, hname, held)
     except _Changed as change:
+        if moves_complete and not _holder_intact(tree, chain):
+            location = _held_location(tree, holder, held, backs[0].qname)
+            if len(backs) > 1 and not location.startswith("unresolved:"):
+                location = os.path.dirname(location)
+            return _kept(target, "identity", change.reason, moved_to=location)
         return _kept(target, "identity", change.reason)
     except FileNotFoundError:
         return _kept(target, "identity", "vanished")
