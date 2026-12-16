@@ -524,6 +524,9 @@ The optional per-pass `cpu_quota_percent` is a positive integer. On Linux system
 `CPUQuota` on that pass service (100 means one CPU); omit it for no CPU limit. Other
 scheduler backends do not enforce this setting.
 
+An owner grace wait may exceed its allowance by the combined resolutions of the wall and
+monotonic clocks. This margin prevents early cleanup when coarse clocks are out of phase.
+
 Every pass has a deadline, `time_budget_seconds` after it starts (or the event deadline below,
 when that is earlier). Since 0.2.5 each walk a path class runs stops when the deadline passes:
 the candidate scan (the nested owner-root scan included), the manifest bound at proof time,
@@ -781,7 +784,8 @@ or through `Start-Process` on Windows.
   (`/proc/self/fd/<fd>/<name>`), so a tree swapped in at the holder's path while it runs is not
   what it reads. On macOS it reads the path `F_GETPATH` returns for that fd, and on Windows the
   holder's path. On those two a holder swapped and swapped back while the re-proof runs is not
-  detected; the removal itself still goes through the held handles and the manifest.
+  detected. On POSIX the removal uses held directory handles; on Windows it uses paths,
+  checking each opened entry against the manifest before removal.
 - A failed re-proof moves the candidate back without replacing anything: `renameat2` with
   `RENAME_NOREPLACE` on Linux, `renameatx_np` with `RENAME_EXCL` on macOS, and a rename with
   `ReplaceIfExists` off on Windows. An entry created at the original name in the meantime
