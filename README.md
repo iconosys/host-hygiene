@@ -453,11 +453,11 @@ and the pass record's `memory` is null.
 
 A pass that runs or is held measures every `[[volume]]` and records the readings with each
 volume's tier and time-to-full. A volume is under pressure when its tier is `act` or
-`critical`, or when it would fill within `time_to_full_minutes`. A volume that cannot be read is `unknown`. When a pass that was not
-started by pressure finishes with a volume under pressure or `unknown`, it fires the `pressure`
-event in its own process, as `host-hygiene event pressure` would, so the passes whose `on` lists
-`pressure` run at the priority of the unit or command that started the pass. A dry run never
-fires it.
+`critical`, or when it would fill within `time_to_full_minutes`. A volume that cannot be read is
+`unknown`. When a pass that was not started by pressure finishes with a volume under pressure or
+`unknown`, it fires the `pressure` event, subject to the held-pass rules below. The event runs in
+the same process, as `host-hygiene event pressure` would, so passes whose `on` lists `pressure`
+run at the priority of the unit or command that started the pass. A dry run never fires it.
 
 `pre_run` runs before each pass that was not started by pressure:
 
@@ -639,6 +639,9 @@ event walking. On a busy host, where agents and sessions end every few seconds, 
 | Task Scheduler | Windows | one task per pass |
 | cron | Linux, macOS | one crontab line per pass |
 | hook | any | no OS unit; each `event` also runs every overdue pass |
+
+The cron backend does not lower process priority. A hook-started pass runs at the priority of
+the process that invoked the hook.
 
 A systemd unit's `TimeoutStartSec` and a task's `ExecutionTimeLimit` are the pass's
 `time_budget_seconds` plus `[package] unit_timeout_margin_seconds` (default 60, a finite number
