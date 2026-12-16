@@ -285,7 +285,8 @@ def _recent(config: Config, name: str, kind: str, now: float) -> float | None:
 
 def _run_due(
     config: Config, due: list[tuple[str, str]], ran: set[str], deadline: float, results: list
-) -> None:
+) -> bool:
+    retry_pressure = False
     for name, kind in due:
         if name in ran:
             continue
@@ -325,7 +326,14 @@ def _run_due(
             raise
         if result.outcome not in ("skipped-busy", SKIPPED_GATE):
             _ran(config, name)
+        elif result.outcome == "skipped-busy" and kind == "pressure":
+            now = time.time()
+            retry = _persist(kind, f"retry:{name}", events_root(config), now, now + 1)
+            if not retry.acknowledged:
+                raise OSError(errno.EBUSY, "could not retain the busy pressure event")
+            retry_pressure = True
         results.append({"pass": name, "outcome": result.outcome, "trigger": kind})
+    return retry_pressure
 
 
 def drain(
@@ -363,7 +371,8 @@ def drain(
                 kinds = {item["kind"] for item in items if isinstance(item.get("kind"), str)}
                 ran: set[str] = set() if skip is None else {skip}
                 due = _due(config, kinds, ran, time.time() if now is None else now)
-                _run_due(config, due, ran, deadline, results)
+                if _run_due(config, due, ran, deadline, results):
+                    return status, results
         if rounds >= MAX_CLAIM_ROUNDS or time.monotonic() >= deadline:
             return status, results
         if not _ready_pending(dirs, time.time() + min(longest, ceiling - time.monotonic())):

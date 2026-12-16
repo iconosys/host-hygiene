@@ -112,6 +112,23 @@ def test_given_a_busy_worker_when_an_event_arrives_then_it_is_queued_for_that_wo
     assert len(list((trigger.events_root(config) / "pending").iterdir())) == 1
 
 
+def test_pressure_event_is_retained_when_its_pass_is_busy(setup):
+    from host_hygiene.state import single_flight
+
+    setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["pressure"]'))
+    config = setup.load()
+    with single_flight(run._lock(config, "fast")) as held:
+        assert held
+        result = trigger.on_event("pressure", config=config)
+
+    assert result.passes[0]["outcome"] == "skipped-busy"
+    assert list((trigger.events_root(config) / "pending").iterdir())
+    time.sleep(1.05)
+    status, results = trigger.drain(config, budget=10, wait=False)
+    assert status == "drained"
+    assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
+
+
 def _three_pass_config(setup) -> None:
     script = _counting_command(setup, "count")
     passes = "".join(
