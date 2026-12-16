@@ -23,6 +23,7 @@ class PassSpec:
     on_low_disk: bool = False
     on_logon: bool = False
     timeout_seconds: int | None = None
+    cpu_quota_percent: int | None = None
 
     @property
     def stop_after_seconds(self) -> int:
@@ -87,6 +88,11 @@ def validate_passes(passes: Sequence[PassSpec]) -> None:
         if spec.name in seen:
             raise ValueError(f"pass name {spec.name!r} appears more than once")
         seen.add(spec.name)
+        quota = spec.cpu_quota_percent
+        if quota is not None and (
+            isinstance(quota, bool) or not isinstance(quota, int) or quota <= 0
+        ):
+            raise ValueError(f"pass {spec.name!r}: cpu_quota_percent must be a positive integer")
         every = spec.every_seconds
         if isinstance(every, bool) or not isinstance(every, int) or every < MINIMUM_EVERY_SECONDS:
             raise ValueError(

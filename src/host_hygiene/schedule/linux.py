@@ -58,6 +58,8 @@ class LinuxBackend(Backend):
             "IOSchedulingClass=idle\n"
             f"TimeoutStartSec={spec.stop_after_seconds}s\n"
         )
+        if spec.cpu_quota_percent is not None:
+            service += f"CPUQuota={spec.cpu_quota_percent}%\n"
         timer = (
             "[Unit]\n"
             f"Description={prefix} pass {spec.name} schedule\n"

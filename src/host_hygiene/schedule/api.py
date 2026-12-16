@@ -47,6 +47,7 @@ def pass_specs(config: Config) -> tuple[PassSpec, ...]:
             on_low_disk="low-disk" in item.on,
             on_logon=True,
             timeout_seconds=math.ceil(health.longest_run(config, item)),
+            cpu_quota_percent=item.cpu_quota_percent,
         )
         for item in config.passes.values()
     )

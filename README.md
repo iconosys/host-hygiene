@@ -187,6 +187,7 @@ classes = ["session-scratch"]
 every_seconds = 300
 on = ["session-end", "pressure"]
 time_budget_seconds = 300   # when it runs out the rest is deferred and resumed next run
+# cpu_quota_percent = 250  # optional systemd per-pass CPU limit; omitted means no limit
 yield_to = []               # skip the yielding classes while any of these passes runs
 start_when_fresh = true     # false: install and deferred starts wait out every_seconds;
                             # the default is false for a pass another pass yields to
@@ -518,6 +519,10 @@ run for staleness, so a gated host raises no stale alert; `last_outcome` shows `
 and `last_success` still names the last run that cleaned.
 
 ### The pass deadline
+
+The optional per-pass `cpu_quota_percent` is a positive integer. On Linux systemd it sets
+`CPUQuota` on that pass service (100 means one CPU); omit it for no CPU limit. Other
+scheduler backends do not enforce this setting.
 
 Every pass has a deadline, `time_budget_seconds` after it starts (or the event deadline below,
 when that is earlier). Since 0.2.5 each walk a path class runs stops when the deadline passes:

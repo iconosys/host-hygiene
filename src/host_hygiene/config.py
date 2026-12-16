@@ -111,6 +111,7 @@ PASS_KEYS = {
     "yield_to",
     "start_when_fresh",
     "event_min_gap_seconds",
+    "cpu_quota_percent",
 }
 CLASS_KEYS = {
     "owner-root": {
@@ -303,6 +304,7 @@ class PassConfig:
     yield_to: tuple[str, ...] = ()
     start_when_fresh: bool | None = None
     event_min_gap_seconds: float = 0.0
+    cpu_quota_percent: int | None = None
 
 
 @dataclass(frozen=True)
@@ -366,6 +368,7 @@ class Config:
                     "yield_to": list(item.yield_to),
                     "start_when_fresh": item.start_when_fresh,
                     "event_min_gap_seconds": item.event_min_gap_seconds,
+                    "cpu_quota_percent": item.cpu_quota_percent,
                 }
                 for name, item in self.passes.items()
             },
@@ -987,8 +990,12 @@ def _pass(check: _Checker, raw: dict[str, Any], classes: list[str]) -> PassConfi
         check.add(f"{where}: start_when_fresh must be true or false")
         fresh = None
     gap = _seconds(check, raw, "event_min_gap_seconds", 0.0, where, zero=True)
+    quota = raw.get("cpu_quota_percent")
+    if quota is not None and (isinstance(quota, bool) or not isinstance(quota, int) or quota <= 0):
+        check.add(f"{where}: cpu_quota_percent must be a positive integer")
+        quota = None
     return PassConfig(
-        name, tuple(expanded), every, tuple(events), budget, tuple(yields), fresh, gap
+        name, tuple(expanded), every, tuple(events), budget, tuple(yields), fresh, gap, quota
     )
 
 
