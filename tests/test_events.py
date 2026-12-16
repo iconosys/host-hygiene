@@ -112,6 +112,54 @@ def test_given_a_busy_worker_when_an_event_arrives_then_it_is_queued_for_that_wo
     assert len(list((trigger.events_root(config) / "pending").iterdir())) == 1
 
 
+def test_pressure_event_is_retained_when_its_pass_is_busy(setup):
+    from host_hygiene.state import single_flight
+
+    setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["pressure"]'))
+    config = setup.load()
+    with single_flight(run._lock(config, "fast")) as held:
+        assert held
+        result = trigger.on_event("pressure", config=config)
+
+    assert result.passes[0]["outcome"] == "skipped-busy"
+    assert list((trigger.events_root(config) / "pending").iterdir())
+    time.sleep(1.05)
+    status, results = trigger.drain(config, budget=10, wait=False)
+    assert status == "drained"
+    assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
+
+
+def test_scheduled_busy_pass_does_not_discard_queued_pressure(setup, capsys):
+    from host_hygiene.state import single_flight
+
+    setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["pressure"]'))
+    config = setup.load()
+    trigger._persist("pressure", "test", trigger.events_root(config), time.time())
+    with single_flight(run._lock(config, "fast")) as held:
+        assert held
+        _, value = cli_json(
+            capsys, "run", "--pass", "fast", "--scheduled", "--config", str(setup.file)
+        )
+    assert value["outcome"] == "skipped-busy"
+    assert list((trigger.events_root(config) / "pending").iterdir())
+    time.sleep(1.05)
+    _, results = trigger.drain(config, budget=10, wait=False)
+    assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_pressure_takes_precedence_when_events_are_coalesced(setup, deferred):
+    setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["install", "pressure"]'))
+    config = setup.load()
+    root = trigger.events_root(config)
+    if deferred:
+        trigger.state.write_json(trigger.deferred_path(config), ["fast"])
+    for kind in ("pressure",) if deferred else ("install", "pressure"):
+        trigger._persist(kind, "test", root, time.time())
+    _, results = trigger.drain(config, budget=10, wait=False)
+    assert results == [{"pass": "fast", "outcome": "completed", "trigger": "pressure"}]
+
+
 def _three_pass_config(setup) -> None:
     script = _counting_command(setup, "count")
     passes = "".join(
