@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from conftest import TIME_SCALE, cli_json, dead_owner_root, run_cli
+from test_veto_batches import Veto
 
 from host_hygiene import classes, owner, proof
 from host_hygiene.config import ConfigError, load
@@ -25,6 +26,7 @@ def _write(
     budget: float = 300,
     depth: int = 0,
     grace: float = 0,
+    package: str = "",
 ):
     body = f"""
     [[class]]
@@ -41,7 +43,7 @@ def _write(
     every_seconds = 300
     time_budget_seconds = {budget}
     """
-    setup.write(body, package=f"manifest_limit = {limit}")
+    setup.write(body, package=f"manifest_limit = {limit}\n{package}")
 
 
 def _fill(directory: Path, files: int) -> Path:
@@ -79,6 +81,34 @@ def _until_gone(setup, root: Path, passes: int) -> list[dict]:
         if not root.exists():
             break
     return reports
+
+
+def test_given_slow_veto_batches_when_a_wide_root_is_chunked_then_each_pass_makes_progress(
+    setup, children, capsys
+):
+    veto = Veto(setup)
+    veto.plan([{"sleep": 0.35 * TIME_SCALE}])
+    _write(
+        setup,
+        limit=30,
+        budget=1.0 * TIME_SCALE,
+        package=f"veto_batch = 2\ndelete_veto = {veto.argv()}",
+    )
+    root = _dead_wide_root(setup, children, parts=10, files=2)
+    assert _entries(root) > 30
+
+    args = ("run", "--pass", "fast", "--config", str(setup.file))
+    _, result = cli_json(capsys, *args)
+    (first,) = result["classes"]
+
+    assert first["reclaimed"] >= 1
+    assert first["chunked"][0]["chunks_reclaimed"] >= 1
+    assert first["status"] == "deferred"
+    for _ in range(10):
+        if not root.exists():
+            break
+        cli_json(capsys, *args)
+    assert not root.exists()
 
 
 def test_given_a_dead_root_over_the_manifest_limit_when_passes_run_then_it_is_reclaimed_in_chunks(
