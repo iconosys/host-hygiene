@@ -1081,6 +1081,7 @@ class VetoVerdict:
     kept: frozenset[str] = frozenset()
     unjudged: frozenset[str] = frozenset()
     reason: str = ""
+    deadline_cut: bool = False
 
     def refusal(self, path: str) -> ProofResult | None:
         if path in self.unjudged:
@@ -1105,12 +1106,16 @@ def veto(
     batch = list(paths)
     budget = process.bounded_timeout(timeout, deadline)
     if budget is None:
-        return VetoVerdict(unjudged=frozenset(batch), reason="not-started")
+        return VetoVerdict(unjudged=frozenset(batch), reason="not-started", deadline_cut=True)
     stdin_text = "\n".join(batch) + "\n"
     result = process.run_command(argv, timeout=budget[0], stdin_text=stdin_text)
     if result.returncode != 0:
         reason = result.reason or f"exit-{result.returncode}"
-        return VetoVerdict(unjudged=frozenset(batch), reason=reason)
+        return VetoVerdict(
+            unjudged=frozenset(batch),
+            reason=reason,
+            deadline_cut=budget[1] and reason == "timeout",
+        )
     printed = {line.strip() for line in result.stdout.splitlines() if line.strip()}
     return VetoVerdict(kept=frozenset(path for path in batch if path in printed))
 

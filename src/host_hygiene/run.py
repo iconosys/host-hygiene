@@ -545,6 +545,9 @@ class _Judged:
                 timeout=package.veto_timeout_seconds,
                 deadline=self.ctx.command_deadline(),
             )
+            if verdict.deadline_cut:
+                self.stopped_at = position
+                return
             for index in range(position, end):
                 if self.ctx.expired():
                     self.stopped_at = index

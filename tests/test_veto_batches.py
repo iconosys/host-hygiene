@@ -12,7 +12,7 @@ import time
 import pytest
 from conftest import TIME_SCALE, cli_json, run_cli, toml_path
 
-from host_hygiene import classes, delete, measure
+from host_hygiene import classes, delete, measure, process
 
 HOUR = 3600
 TOTAL = 1_000_000
@@ -302,6 +302,31 @@ def test_given_a_veto_exit_0_with_no_output_when_applied_then_the_whole_batch_is
     assert [len(call["paths"]) for call in veto.calls()] == [3]
     assert left(setup) == []
     assert report_of(value)["refused"] == {}
+
+
+def test_given_deadline_bounded_veto_times_out_before_clock_ticks_then_the_batch_is_deferred(
+    setup, capsys, monkeypatch
+):
+    entries(setup, 6, 48)
+    veto = Veto(setup)
+    write(setup, veto, package="veto_batch = 2", budget=30)
+    original = process.run_command
+    calls = 0
+
+    def early_timeout(argv, *, timeout, stdin_text=None):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return process.CommandResult(None, "", "", "timeout")
+        return original(argv, timeout=timeout, stdin_text=stdin_text)
+
+    monkeypatch.setattr(process, "run_command", early_timeout)
+    code, value = run(capsys, setup)
+
+    assert code == 0
+    assert value["outcome"] == "partial-deferred"
+    assert report_of(value)["deferred"] == 4
+    assert calls == 2
 
 
 @pytest.mark.parametrize("site", sorted(SITES))
