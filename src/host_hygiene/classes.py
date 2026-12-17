@@ -104,9 +104,15 @@ def exit_owner_classes(config: Config, kind: str | None = None) -> list[ClassCon
 def record_exit(
     config: Config, *, kind: str, pid: int | None, path: str | None, instant: float
 ) -> float | None:
+    return record_exit_targets(config, kind=kind, pid=pid, path=path, instant=instant)[0]
+
+
+def record_exit_targets(
+    config: Config, *, kind: str, pid: int | None, path: str | None, instant: float
+) -> tuple[float | None, list[str]]:
     owners = exit_owner_classes(config, kind)
     if not owners or (pid is None and path is None):
-        return None
+        return None, []
     named = None if path is None else os.path.normcase(os.path.abspath(path))
     entries: dict[str, os.DirEntry[str]] = {}
     waits: dict[str, float] = {}
@@ -117,6 +123,7 @@ def record_exit(
     dead_since = DeadSince.load(config.package.state_dir)
     privileged = config.package.privileged_residency_read
     ready = None
+    targets = []
     for _, entry in sorted(entries.items()):
         record = owner.read_record(Path(entry.path))
         if record is None:
@@ -126,11 +133,12 @@ def record_exit(
             continue
         if owner.liveness(record, privileged=privileged) is not owner.Liveness.DEAD:
             continue
+        targets.append(entry.path)
         since = dead_since.mark(record, instant)
         ready = max(ready or 0.0, since + waits[entry.path])
     if ready is not None:
         dead_since.save(instant - DEAD_SINCE_KEEP_SECONDS)
-    return ready
+    return ready, targets
 
 
 @dataclass
@@ -818,7 +826,14 @@ class OwnerRootClass:
             ],
         }
 
-    def candidates(self, ctx: RunContext) -> Iterable[Candidate]:
+    def candidates(
+        self, ctx: RunContext, *, targets: frozenset[str] | None = None
+    ) -> Iterable[Candidate]:
+        if targets is not None:
+            for root, entry in _owner_root_entries(self.klass, ctx.config, ctx.deadline):
+                if os.path.normcase(entry.path) in targets:
+                    yield Candidate(Path(entry.path), root, self.name)
+            return
         tops = _top_owner_roots(self.klass, ctx.config)
         for root, entry in tops:
             yield Candidate(Path(entry.path), root, self.name)
@@ -914,7 +929,9 @@ class OwnerRootClass:
         return refusal or PROVED
 
 
-def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[list[Path]]:
+def chunk_paths(
+    top: Path, limit: int, deadline: float | None, *, max_members: int | None = None
+) -> Iterator[list[Path]]:
     try:
         info = os.lstat(top)
     except OSError:
@@ -949,7 +966,9 @@ def chunk_paths(top: Path, limit: int, deadline: float | None) -> Iterator[list[
                 size += len(inside)
             elif not _regular(entry):
                 continue
-            if group and count + size > limit:
+            if group and (
+                count + size > limit or (max_members is not None and len(group) >= max_members)
+            ):
                 groups.append(group)
                 group, count = [], 0
             group.append(Path(entry.path))
@@ -1434,10 +1453,14 @@ class OwnerProcessClass:
         self.klass = klass
         self.name = klass.name
 
-    def candidates(self, ctx: RunContext) -> Iterable[process.ProcessCandidate]:
+    def candidates(
+        self, ctx: RunContext, *, targets: frozenset[str] | None = None
+    ) -> Iterable[process.ProcessCandidate]:
         dead_roots = []
         for root in _root_paths(self.klass, ctx.config):
             for entry in _entries(root):
+                if targets is not None and os.path.normcase(entry.path) not in targets:
+                    continue
                 if not _is_owner_root(entry):
                     continue
                 path = Path(entry.path)

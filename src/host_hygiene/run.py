@@ -17,6 +17,7 @@ from host_hygiene import proof as _proof
 from host_hygiene.classes import (
     DEAD_SINCE_KEEP_SECONDS,
     EVENT_DEADLINE,
+    OWNER_KINDS,
     PASS_DEADLINE,
     AgeResidueClass,
     ClassReport,
@@ -85,6 +86,7 @@ class PassResult:
     over_budget_notice: dict[str, Any] | None = None
     memory: dict[str, Any] | None = None
     gate: dict[str, Any] | None = None
+    targeted: bool = False
 
     @property
     def exit_code(self) -> int:
@@ -108,6 +110,7 @@ class PassResult:
             "over_budget_notice": self.over_budget_notice,
             "memory": self.memory,
             "gate": self.gate,
+            **({"targeted": True} if self.targeted else {}),
         }
 
     @property
@@ -331,19 +334,55 @@ def _done_prefix(ordered: list[str], done: set[str], after: str | None) -> str |
 
 
 def _path_class(
-    engine: Any,
+    engine: AgeResidueClass | OwnerRootClass | QuarantinePurge,
     ctx: RunContext,
     report: ClassReport,
     apply: bool,
     after: str | None,
     memory: OverLimitMemory | None = None,
+    *,
+    targets: frozenset[str] | None = None,
+    priority_targets: frozenset[str] | None = None,
 ) -> str | None:
-    found_all = sorted(engine.candidates(ctx), key=lambda c: str(c.path))
+    if priority_targets and isinstance(engine, OwnerRootClass):
+        matched = sorted(
+            engine.candidates(ctx, targets=priority_targets), key=lambda c: str(c.path)
+        )
+        _walk_paths(engine, ctx, report, apply, matched, None, memory)
+        if report.status == "deferred":
+            return after
+    candidates = (
+        engine.candidates(ctx, targets=targets)
+        if targets is not None and isinstance(engine, OwnerRootClass)
+        else engine.candidates(ctx)
+    )
+    found_all = sorted(
+        (
+            candidate
+            for candidate in candidates
+            if (after is None or str(candidate.path) > after)
+            and (
+                not priority_targets
+                or os.path.normcase(str(candidate.path)) not in priority_targets
+            )
+        ),
+        key=lambda c: str(c.path),
+    )
+    return _walk_paths(engine, ctx, report, apply, found_all, after, memory)
+
+
+def _walk_paths(
+    engine: AgeResidueClass | OwnerRootClass | QuarantinePurge,
+    ctx: RunContext,
+    report: ClassReport,
+    apply: bool,
+    found_all: list[Candidate],
+    after: str | None,
+    memory: OverLimitMemory | None,
+) -> str | None:
     if ctx.expired():
         _deferred(ctx, report, len(found_all))
         return after
-    if after is not None:
-        found_all = [c for c in found_all if str(c.path) > after]
     ordered = [str(c.path) for c in found_all]
     done: set[str] = set()
     proved = []
@@ -411,16 +450,19 @@ def _chunk_roots(
     roots: list[Candidate],
 ) -> list[str]:
     limit = engine.chunk_entries(ctx)
+    package = ctx.config.package
+    max_members = package.veto_batch if package.delete_veto else None
     cap = engine.klass.chunk_max_per_pass
-    taken = 0
+    previous = report.chunked or []
+    taken = sum(row["chunks_reclaimed"] + row["chunks_kept"] for row in previous)
     finished: list[str] = []
-    report.chunked = []
+    rows = []
     for found in sorted(roots, key=lambda c: (-len(c.path.parts), str(c.path))):
         chunks = OwnerRootChunks(engine, found.path)
         row = {"path": str(found.path), "chunks_reclaimed": 0, "chunks_kept": 0}
-        report.chunked.append(row)
+        rows.append(row)
         cut = False
-        for paths in chunk_paths(found.path, limit, ctx.deadline):
+        for paths in chunk_paths(found.path, limit, ctx.deadline, max_members=max_members):
             if ctx.expired() or (cap is not None and taken >= cap):
                 break
             taken += 1
@@ -435,8 +477,9 @@ def _chunk_roots(
         if cut or ctx.expired():
             break
         finished.append(str(found.path))
+    report.chunked = previous + rows
     if not ctx.dry_run:
-        _save_chunk_progress(ctx, engine.name, report.chunked)
+        _save_chunk_progress(ctx, engine.name, rows)
     return finished
 
 
@@ -913,8 +956,17 @@ def _broker_timed_out(outcome: Outcome) -> bool:
     )
 
 
-def _process_class(engine: OwnerProcessClass, ctx: RunContext, report: ClassReport, apply: bool):
-    found_all = list(engine.candidates(ctx))
+def _process_class(
+    engine: OwnerProcessClass,
+    ctx: RunContext,
+    report: ClassReport,
+    apply: bool,
+    targets: frozenset[str] | None,
+):
+    candidates = (
+        engine.candidates(ctx) if targets is None else engine.candidates(ctx, targets=targets)
+    )
+    found_all = list(candidates)
     for position, candidate in enumerate(found_all):
         budget = None if ctx.expired() else ctx.command_timeout(process.BROKER_TIMEOUT_SECONDS)
         if budget is None:
@@ -940,7 +992,14 @@ def _process_class(engine: OwnerProcessClass, ctx: RunContext, report: ClassRepo
         report.record(outcome)
 
 
-def _run_class(name: str, ctx: RunContext, after: str | None) -> tuple[ClassReport, str | None]:
+def _run_class(
+    name: str,
+    ctx: RunContext,
+    after: str | None,
+    *,
+    targets: frozenset[str] | None = None,
+    priority_targets: frozenset[str] | None = None,
+) -> tuple[ClassReport, str | None]:
     klass = ctx.config.classes[name]
     engine = build(klass)
     apply = ctx.config.class_apply(klass) and not ctx.dry_run
@@ -953,14 +1012,23 @@ def _run_class(name: str, ctx: RunContext, after: str | None) -> tuple[ClassRepo
     memory = OverLimitMemory(ctx.config, name)
     try:
         if isinstance(engine, OwnerProcessClass):
-            _process_class(engine, ctx, report, apply)
+            _process_class(engine, ctx, report, apply, targets)
         elif isinstance(engine, AgeResidueClass):
             resume = _age_class(engine, ctx, report, apply, after, memory)
             if ctx.dry_run:
                 report.note_excluded(engine.excluded(ctx))
                 ctx.size_walk(report)
         elif isinstance(engine, OwnerRootClass):
-            resume = _path_class(engine, ctx, report, apply, after, memory)
+            resume = _path_class(
+                engine,
+                ctx,
+                report,
+                apply,
+                after,
+                memory,
+                targets=targets,
+                priority_targets=priority_targets,
+            )
             report.nested_scan = engine.nested_scan
             if ctx.dry_run:
                 ctx.size_walk(report)
@@ -1029,12 +1097,20 @@ def _gate_defers_between(config: Config, result: PassResult) -> bool:
     return True
 
 
+def _record_class(result: PassResult, report: ClassReport) -> None:
+    result.classes.append(report.as_json())
+    if report.status == "failing":
+        result.outcome = "failing"
+        result.reason = result.reason or f"{report.name}:{report.reason}"
+
+
 def _classes(
     config: Config,
     pass_name: str,
     ctx: RunContext,
     result: PassResult,
     yielded: tuple[str, frozenset[str]] | None = None,
+    targets: frozenset[str] | None = None,
 ) -> None:
     """Run the pass's classes from its cursor. With *yielded* (the running pass and the
     classes that yield to it) every class is taken from the start, a yielding class reads
@@ -1051,7 +1127,18 @@ def _classes(
         if result.outcome != "failing":
             result.outcome, result.reason = "partial-deferred", f"yield-to-{yielded[0]}"
     skip = frozenset() if yielded is None else yielded[1]
-    purged = bool(ctx.dry_run and _purge_roots(config, pass_name, True, skip))
+    if result.targeted:
+        names = [name for name in names if config.classes[name].kind in OWNER_KINDS]
+        cursor = dataclasses.replace(cursor, frozen=True)
+        start, after = 0, None
+    purged = bool(
+        ctx.dry_run and not result.targeted and _purge_roots(config, pass_name, True, skip)
+    )
+    if not result.targeted and targets:
+        for name in names[:start]:
+            if config.classes[name].kind in OWNER_KINDS:
+                report, _ = _run_class(name, ctx, None, targets=targets)
+                _record_class(result, report)
     for index in range(start, len(names)):
         name = names[index]
         if ctx.expired():
@@ -1068,11 +1155,14 @@ def _classes(
             ahead = [n for n in names[index:] if n not in skip]
             sized = sum(config.classes[n].kind in PURGE_KINDS for n in ahead)
             ctx.size_walks = sized + purged
-        report, resume = _run_class(name, ctx, after if index == start else None)
-        result.classes.append(report.as_json())
-        if report.status == "failing":
-            result.outcome = "failing"
-            result.reason = result.reason or f"{name}:{report.reason}"
+        report, resume = _run_class(
+            name,
+            ctx,
+            after if index == start else None,
+            targets=targets if result.targeted else None,
+            priority_targets=targets if not result.targeted else None,
+        )
+        _record_class(result, report)
         if report.status == "skipped-busy" and result.outcome != "failing":
             result.outcome = "partial-deferred"
         if report.status == "deferred":
@@ -1210,6 +1300,7 @@ def _locked_pass(
     event_bound: bool,
     budget: float,
     yielded: tuple[str, frozenset[str]] | None = None,
+    targets: frozenset[str] | None = None,
 ) -> PassResult:
     gate = read_gate(config, pass_name)
     if gate is not None:
@@ -1249,11 +1340,12 @@ def _locked_pass(
         event_bound=event_bound,
         budget_deadline=budget,
     )
-    _classes(config, pass_name, ctx, result, yielded)
-    skipped = frozenset() if yielded is None else yielded[1]
-    if not (result.gate or {}).get("defer"):
-        _purge_quarantine(config, pass_name, ctx, result, skipped)
-    _notify_over_budget(config, ctx, result)
+    _classes(config, pass_name, ctx, result, yielded, targets)
+    if not result.targeted:
+        skipped = frozenset() if yielded is None else yielded[1]
+        if not (result.gate or {}).get("defer"):
+            _purge_quarantine(config, pass_name, ctx, result, skipped)
+        _notify_over_budget(config, ctx, result)
     result.event_deadline = event_bound and _any_deferred(result)
     if ctx.unreadable and _residency_unknown(result):
         result.residency_unknown = _proof.unreadable_cause(ctx.unreadable.values())
@@ -1279,7 +1371,9 @@ def _running(config: Config, pass_name: str) -> str | None:
 def _yielded(config: Config, pass_name: str, result: PassResult, other: str) -> PassResult:
     result.outcome, result.reason = "partial-deferred", f"yield-to-{other}"
     result.classes = [
-        {"class": name, "status": "skipped-busy"} for name in config.passes[pass_name].classes
+        {"class": name, "status": "skipped-busy"}
+        for name in config.passes[pass_name].classes
+        if not result.targeted or config.classes[name].kind in OWNER_KINDS
     ]
     return record(config, result)
 
@@ -1294,16 +1388,26 @@ def run_pass(
     visibility: Visibility | None = None,
     follow_pressure: bool = True,
     event_bound: bool = False,
+    targets: frozenset[str] | None = None,
+    targeted_only: bool = False,
 ) -> PassResult:
     if pass_name not in config.passes:
         raise KeyError(pass_name)
+    norm_targets = frozenset(os.path.normcase(path) for path in targets or ())
     started = time.time()
     budget = time.monotonic() + config.passes[pass_name].time_budget_seconds
     deadline = budget if deadline is None else min(deadline, budget)
     with single_flight(_lock(config, pass_name), wait_seconds=LOCK_WAIT_SECONDS) as held:
         if not held:
-            return record(config, PassResult(pass_name, "skipped-busy", trigger, dry_run, started))
-        result = PassResult(pass_name, "completed", trigger, dry_run, started)
+            return record(
+                config,
+                PassResult(
+                    pass_name, "skipped-busy", trigger, dry_run, started, targeted=targeted_only
+                ),
+            )
+        result = PassResult(
+            pass_name, "completed", trigger, dry_run, started, targeted=targeted_only
+        )
         other = _running(config, pass_name)
         yielded = None
         if other is not None:
@@ -1313,8 +1417,18 @@ def run_pass(
                 return _yielded(config, pass_name, result, other)
             if skip:
                 yielded = (other, skip)
-        _locked_pass(config, pass_name, result, visibility, deadline, event_bound, budget, yielded)
-    if follow_pressure and not dry_run:
+        _locked_pass(
+            config,
+            pass_name,
+            result,
+            visibility,
+            deadline,
+            event_bound,
+            budget,
+            yielded,
+            norm_targets,
+        )
+    if follow_pressure and not dry_run and not targeted_only:
         from host_hygiene import trigger as events
 
         if result.pressure and trigger != "pressure":
