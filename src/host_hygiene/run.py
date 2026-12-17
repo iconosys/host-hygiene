@@ -1041,9 +1041,9 @@ def _run_class(
 
 
 def _pre_run(
-    config: Config, trigger: str, deadline: float | None, event_bound: bool
+    config: Config, pass_name: str, trigger: str, deadline: float | None, event_bound: bool
 ) -> tuple[str, str]:
-    if not config.package.pre_run or trigger == "pressure":
+    if not config.passes[pass_name].pre_run or not config.package.pre_run or trigger == "pressure":
         return "", ""
     budget = process.bounded_timeout(PRE_RUN_TIMEOUT_SECONDS, deadline)
     if budget is None:
@@ -1309,7 +1309,7 @@ def _locked_pass(
             result.outcome, result.reason = SKIPPED_GATE, gate.reason
             return record(config, result)
     commands = deadline if event_bound else budget
-    outcome, reason = _pre_run(config, result.trigger, commands, event_bound)
+    outcome, reason = _pre_run(config, pass_name, result.trigger, commands, event_bound)
     if outcome == "failing":
         result.outcome, result.reason = outcome, reason
         return record(config, result)

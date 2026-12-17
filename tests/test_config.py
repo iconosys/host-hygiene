@@ -5,12 +5,59 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import cli_json, run_cli
+from conftest import OWNER_ROOT_PASS, cli_json, run_cli
 
 from host_hygiene import owner
 from host_hygiene.config import ConfigError, load
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "host-hygiene.toml"
+
+
+@pytest.mark.parametrize(
+    ("base", "overlay", "expected"),
+    [("", "", True), ("true", "", True), ("false", "", False), ("true", "false", False)],
+)
+def test_pass_pre_run_is_reported_by_config_check(setup, capsys, base, overlay, expected):
+    body = OWNER_ROOT_PASS + (f"pre_run = {base}\n" if base else "")
+    options = []
+    profile = None
+    if overlay:
+        body += (
+            '[profile.example]\nplatform = "linux"\n'
+            '[[profile.example.pass]]\nname = "fast"\n'
+            f"pre_run = {overlay}\n"
+        )
+        profile = "example"
+        options += ["--profile", profile]
+    setup.write(body)
+
+    code, value = cli_json(capsys, "config", "check", "--config", str(setup.file), *options)
+
+    assert code == 0
+    assert value["effective"]["passes"]["fast"]["pre_run"] is expected
+    assert setup.load(profile=profile).passes["fast"].pre_run is expected
+
+
+@pytest.mark.parametrize("invalid", ['"false"', "1", "[]", "1.0"])
+@pytest.mark.parametrize("profile", [None, "example"])
+def test_config_check_refuses_non_boolean_pass_pre_run(setup, capsys, invalid, profile):
+    body = OWNER_ROOT_PASS
+    options = []
+    where = "[[pass]]"
+    if profile:
+        body += '[profile.example]\nplatform = "linux"\n[[profile.example.pass]]\nname = "fast"\n'
+        options += ["--profile", profile]
+        where = "[[profile.example.pass]]"
+    setup.write(body + f"pre_run = {invalid}\n")
+    message = f"{where} 'fast': pre_run must be true or false"
+
+    with pytest.raises(ConfigError) as error:
+        setup.load(profile=profile)
+    code, _, stderr = run_cli(capsys, "config", "check", "--config", str(setup.file), *options)
+
+    assert message in str(error.value)
+    assert code == 2
+    assert message in stderr
 
 
 @pytest.mark.parametrize(

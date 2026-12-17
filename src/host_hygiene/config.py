@@ -105,6 +105,7 @@ PRESSURE_KEYS = {
 PASS_KEYS = {
     "name",
     "classes",
+    "pre_run",
     "every_seconds",
     "on",
     "time_budget_seconds",
@@ -305,6 +306,7 @@ class PassConfig:
     start_when_fresh: bool | None = None
     event_min_gap_seconds: float = 0.0
     cpu_quota_percent: int | None = None
+    pre_run: bool = True
 
 
 @dataclass(frozen=True)
@@ -363,6 +365,7 @@ class Config:
             "passes": {
                 name: {
                     "classes": list(item.classes),
+                    "pre_run": item.pre_run,
                     "every_seconds": item.every_seconds,
                     "on": list(item.on),
                     "yield_to": list(item.yield_to),
@@ -995,19 +998,39 @@ def _pass(check: _Checker, raw: dict[str, Any], classes: list[str]) -> PassConfi
         check.add(f"{where}: cpu_quota_percent must be a positive integer")
         quota = None
     return PassConfig(
-        name, tuple(expanded), every, tuple(events), budget, tuple(yields), fresh, gap, quota
+        name,
+        tuple(expanded),
+        every,
+        tuple(events),
+        budget,
+        tuple(yields),
+        fresh,
+        gap,
+        quota,
+        pre_run=raw.get("pre_run", True),
     )
+
+
+def _check_pass_pre_run(check: _Checker, entries: Any, table: str) -> None:
+    # Validate declarations before an overlay can replace or remove them.
+    if not isinstance(entries, list):
+        return
+    for raw in entries:
+        if isinstance(raw, dict) and not isinstance(raw.get("pre_run", True), bool):
+            check.add(f"{table} {raw.get('name', '?')!r}: pre_run must be true or false")
 
 
 def parse(document: dict[str, Any], *, source: Path | None, profile: str | None) -> Config:
     check = _Checker()
     check.keys(document, TOP_KEYS, "config")
+    _check_pass_pre_run(check, document.get("pass"), "[[pass]]")
     profiles = document.get("profile", {})
     if not isinstance(profiles, dict):
         check.add("[profile] must be a table of profiles")
         profiles = {}
     for name, table in profiles.items():
         if isinstance(table, dict):
+            _check_pass_pre_run(check, table.get("pass"), f"[[profile.{name}.pass]]")
             platform = table.get("platform")
             if platform not in PLATFORMS:
                 check.add(f"[profile.{name}] platform must be one of {', '.join(PLATFORMS)}")

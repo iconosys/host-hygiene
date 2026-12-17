@@ -151,6 +151,9 @@ busy_output = ['Timeout \(\d+s\) when waiting for lock']
 [[pass]]
 name = "fast"
 classes = ["session-leftovers", "session-scratch", "tmp-residue"]
+# Default true. Set false here or in a profile pass overlay to skip [package] pre_run.
+# Pressure starts always skip the package command.
+pre_run = true
 every_seconds = 300
 on = [
   "session-end",

@@ -129,8 +129,7 @@ delete_veto = []            # argv run with candidate paths on stdin; a printed 
 veto_batch = 200            # paths per veto call, an integer >= 1; each batch is reclaimed first
 veto_timeout_seconds = 60   # a veto call past this keeps its batch as veto/unjudged; > 0
 scheduler = "native"        # native; hook only inside a profile, with a reason
-pre_run = []                # argv run before each pass: 0 runs, 75 holds, other codes fail;
-                            # a held pass still measures, see Pressure and pre_run
+pre_run = []                # gate argv for passes that use it (see Pressure and pre_run)
 signal_broker = []          # macOS: argv that receives one signal request as JSON on stdin
 signal_keep_exe = []        # executables that are never signalled
 manifest_limit = 50000      # descendants bound at proof time; over it: manifest/over-limit
@@ -184,6 +183,7 @@ chunk_max_per_pass = 100    # owner-root only, optional: chunks the class proves
 [[pass]]                    # when to run a list of classes
 name = "fast"
 classes = ["session-scratch"]
+pre_run = true              # default true. Set false to skip [package] pre_run for this pass.
 every_seconds = 300
 on = ["session-end", "pressure"]
 time_budget_seconds = 300   # when it runs out the rest is deferred and resumed next run
@@ -459,7 +459,7 @@ volume's tier and time-to-full. A volume is under pressure when its tier is `act
 the same process, as `host-hygiene event pressure` would, so passes whose `on` lists `pressure`
 run at the priority of the unit or command that started the pass. A dry run never fires it.
 
-`pre_run` runs before each pass that was not started by pressure:
+When configured, `[package] pre_run` runs before each pass that enables it, except on pressure starts.
 
 - Exit 0 runs the pass.
 - Exit 75 holds it. A held pass still measures its volumes and records them, runs no class and
@@ -470,7 +470,10 @@ run at the priority of the unit or command that started the pass. A dry run neve
 - Any other exit records the pass `failing` before it measures anything, and fires no
   `pressure` event.
 
-A pass started by pressure skips `pre_run`, so it is never held.
+Passes enable `pre_run` by default. Set `pre_run = false` in `[[pass]]` or
+`[[profile.<name>.pass]]` to skip the package command for that pass. The pass still measures
+volumes and configured memory and runs its classes. A pass started by pressure always skips
+the package command.
 
 ### The gate
 
@@ -479,7 +482,7 @@ maintenance IO now, for example while a host-wide hold is in force. Its `command
 list; when it is empty, or `[gate]` is absent, nothing is spawned and every entry point runs as
 before. The config is read on every invocation, so a changed gate applies from the next run.
 
-When `command` is set, each pass runs it first, before `pre_run`, any measurement or any walk.
+When `command` is set, each pass runs it first, before any `pre_run`, measurement or walk.
 Exit 0 runs the pass. Any other exit, a run past `timeout_seconds` (the command's process group
 is then killed) or a command that cannot be started defers the pass: it walks nothing, deletes
 nothing and records the outcome `skipped-gate`, with a `gate` object holding the exit code, the
