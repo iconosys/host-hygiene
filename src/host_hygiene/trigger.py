@@ -121,7 +121,13 @@ def _dirs(root: Path) -> dict[str, Path]:
 
 
 def _persist(
-    kind: str, source: str, root: Path, instant: float, ready: float | None = None
+    kind: str,
+    source: str,
+    root: Path,
+    instant: float,
+    ready: float | None = None,
+    *,
+    targets: tuple[str, ...] | list[str] = (),
 ) -> TriggerResult:
     name = item_name(kind, source)
     dirs = _dirs(root)
@@ -153,6 +159,8 @@ def _persist(
             if readies:
                 item["ready"] = max(readies)
             status = "coalesced"
+        if targets:
+            item["targets"] = sorted(set(targets) | _targets(item))
         _write_atomic(dirs["staging"] / name, target, item)
     return TriggerResult(status, kind, key=name, count=int(item["count"]))
 
@@ -162,6 +170,13 @@ def _ready(item: dict) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     return float(value)
+
+
+def _targets(item: dict) -> frozenset[str]:
+    value = item.get("targets")
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(path for path in value if isinstance(path, str) and os.path.isabs(path))
 
 
 def _longest_grace(config: Config) -> float:
@@ -289,7 +304,13 @@ def _recent(config: Config, name: str, kind: str, now: float) -> float | None:
 
 
 def _run_due(
-    config: Config, due: list[tuple[str, str]], ran: set[str], deadline: float, results: list
+    config: Config,
+    due: list[tuple[str, str]],
+    ran: set[str],
+    deadline: float,
+    results: list,
+    *,
+    targets: frozenset[str] = frozenset(),
 ) -> bool:
     retry_pressure = False
     for name, kind in due:
@@ -301,7 +322,15 @@ def _run_due(
             results.append({"pass": name, "outcome": "skipped-fresh", "trigger": kind})
             continue
         since = _recent(config, name, kind, time.time())
-        if since is not None:
+        targeted_only = (
+            since is not None
+            and bool(targets)
+            and any(
+                config.classes[klass].kind in classes.OWNER_KINDS
+                for klass in config.passes[name].classes
+            )
+        )
+        if since is not None and not targeted_only:
             gap = config.passes[name].event_min_gap_seconds
             reason = f"last success {since:.0f}s ago, inside the {gap:.0f}s event gap"
             record(
@@ -317,7 +346,13 @@ def _run_due(
             continue
         try:
             result = run_pass(
-                config, name, trigger=kind, deadline=deadline, event_bound=kind != HOOK_DUE
+                config,
+                name,
+                trigger=kind,
+                deadline=deadline,
+                event_bound=kind != HOOK_DUE,
+                targets=targets or None,
+                targeted_only=targeted_only,
             )
         except OSError as error:
             reason = _errname(error)
@@ -329,7 +364,7 @@ def _run_due(
                     _defer(config, rest, rest_kind, reason=f"drain-{reason}")
                     results.append({"pass": rest, "outcome": "deferred", "trigger": rest_kind})
             raise
-        if result.outcome not in ("skipped-busy", SKIPPED_GATE):
+        if not targeted_only and result.outcome not in ("skipped-busy", SKIPPED_GATE):
             _ran(config, name)
         elif result.outcome == "skipped-busy" and kind == "pressure":
             now = time.time()
@@ -384,7 +419,9 @@ def drain(
                 )
                 ran: set[str] = set() if skip is None or pressure_for_skip else {skip}
                 due = _due(config, kinds, ran, time.time() if now is None else now)
-                if _run_due(config, due, ran, deadline, results):
+                targets = frozenset(path for item in items for path in _targets(item))
+                target_args = {"targets": targets} if targets else {}
+                if _run_due(config, due, ran, deadline, results, **target_args):
                     return status, results
         if rounds >= MAX_CLAIM_ROUNDS or time.monotonic() >= deadline:
             return status, results
@@ -428,12 +465,12 @@ def on_event(
     gate = read_gate(config)
     gated = gate is not None and gate.defer
     try:
-        ready = (
-            None
+        ready, targets = (
+            (None, [])
             if gated
-            else classes.record_exit(config, kind=kind, pid=pid, path=path, instant=instant)
+            else classes.record_exit_targets(config, kind=kind, pid=pid, path=path, instant=instant)
         )
-        result = _persist(kind, origin, events_root(config), instant, ready)
+        result = _persist(kind, origin, events_root(config), instant, ready, targets=targets)
     except OSError as error:
         return TriggerResult("persist-failed", kind, reason=_errname(error))
     if gated:

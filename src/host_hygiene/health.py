@@ -31,8 +31,11 @@ def _counted(records: list[dict]) -> list[dict]:
     return [
         r
         for r in records
-        if r.get("outcome") == "failing"
-        or (r.get("outcome") in SUCCESS and r.get("event_deadline") is not True)
+        if r.get("targeted") is not True
+        and (
+            r.get("outcome") == "failing"
+            or (r.get("outcome") in SUCCESS and r.get("event_deadline") is not True)
+        )
     ]
 
 
@@ -133,7 +136,11 @@ def _verdict(records: list[dict], interval: float, longest: float, now: float) -
     ran = _counted(records)
     successes = [float(r["ended"]) for r in ran if r.get("outcome") in SUCCESS]
     success = max(successes, default=None)
-    gated = [float(r["ended"]) for r in records if r.get("outcome") == SKIPPED_GATE]
+    gated = [
+        float(r["ended"])
+        for r in records
+        if r.get("outcome") == SKIPPED_GATE and r.get("targeted") is not True
+    ]
     fresh = max([*successes, *gated], default=None)
     last = records[-1] if records else None
     recent = ran[-FAILING_RUNS:]

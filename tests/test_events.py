@@ -399,6 +399,84 @@ def test_given_a_pressure_started_run_then_pre_run_is_skipped(setup, children):
     assert not root.exists()
 
 
+@pytest.mark.parametrize(
+    ("setting", "overlay", "entry", "gate_exit", "expected"),
+    [
+        ("", "", ("run", "--pass", "fast", "--scheduled"), 75, "held"),
+        ("pre_run = true", "", ("run", "--pass", "fast"), 3, "failing"),
+        ("pre_run = false", "", ("run", "--pass", "fast", "--scheduled"), 75, "completed"),
+        ("pre_run = false", "", ("run", "--pass", "fast"), 3, "completed"),
+        ("pre_run = true", "pre_run = false", ("event", "session-end"), 75, "completed"),
+        ("pre_run = false", "", ("event", "pressure"), 3, "completed"),
+    ],
+)
+def test_pass_pre_run_controls_gate_without_skipping_measurement_or_classes(
+    setup, capsys, setting, overlay, entry, gate_exit, expected
+):
+    command = _counting_command(setup, "class")
+    gate = setup.script(
+        "gate.py",
+        f"""
+        from pathlib import Path
+        Path({(setup.tmp_path / "gate.log").as_posix()!r}).write_text("ran\\n")
+        raise SystemExit({gate_exit})
+        """,
+    )
+    profile = (
+        f"""
+        [profile.example]
+        platform = "linux"
+
+        [[profile.example.pass]]
+        name = "fast"
+        {overlay}
+        """
+        if overlay
+        else ""
+    )
+    setup.write(
+        f"""
+        [[volume]]
+        name = "work"
+        path = "{setup.root.as_posix()}"
+
+        [memory]
+        top_processes = 0
+
+        [[class]]
+        name = "count"
+        kind = "command"
+        run = ["{_exe()}", "{command}"]
+
+        [[pass]]
+        name = "fast"
+        classes = ["count"]
+        on = ["session-end", "pressure"]
+        {setting}
+        """
+        + profile,
+        package=f'pre_run = ["{_exe()}", "{gate}"]',
+    )
+    options = ["--config", str(setup.file)]
+    if overlay:
+        options += ["--profile", "example"]
+
+    code, value = cli_json(capsys, *entry, *options)
+
+    assert code == (1 if expected == "failing" else 0)
+    result = (
+        json.loads((setup.state / "history" / "pass-fast.jsonl").read_text().splitlines()[-1])
+        if entry[0] == "event"
+        else value
+    )
+    assert result["outcome"] == expected
+    assert _runs(setup, "gate") == (expected != "completed")
+    assert _runs(setup, "class") == (expected == "completed")
+    if expected == "completed":
+        assert [volume["name"] for volume in result["volumes"]] == ["work"]
+        assert "pressure" in result["memory"]
+
+
 def test_given_a_host_defined_event_kind_when_it_fires_then_its_passes_run(setup, children, capsys):
     setup.write(OWNER_ROOT_PASS.replace('on = ["session-end"]', 'on = ["deploy-done"]'))
     root, owner_process = dead_owner_root(setup, children)

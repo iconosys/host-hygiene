@@ -43,3 +43,4 @@ def test_given_the_template_when_config_check_runs_then_trim_budget_and_memory_a
     assert "memory-pressure" in passes["fast"]["on"]
     assert passes["fast"]["yield_to"] == ["daily"]
     assert passes["cache-trim"]["classes"] == ["uv-cache-trim"]
+    assert all(item["pre_run"] is True for item in passes.values())
