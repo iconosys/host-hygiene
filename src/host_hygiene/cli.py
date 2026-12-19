@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from host_hygiene import __version__, delete, health, measure, owner, state, trigger
+from host_hygiene import __version__, delete, health, indexer, measure, owner, state, trigger
 from host_hygiene.config import Config, ConfigError, current_platform, load
 from host_hygiene.run import PassResult, record, run_pass
 from host_hygiene.schedule import api as schedule_api
@@ -312,6 +312,32 @@ def _cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_indexer(args: argparse.Namespace) -> int:
+    platform = args.platform or indexer.current_platform()
+    try:
+        wanted = indexer.load_paths(args.config, platform, args.profile)
+        plan = indexer.make_plan(
+            platform,
+            wanted,
+            plist=args.plist,
+            include_missing=args.include_missing,
+        )
+        if args.action == "apply" and not args.dry_run:
+            try:
+                result = indexer.apply_plan(plan, plist=args.plist, restart=not args.no_restart)
+            except PermissionError:
+                print("host-hygiene: needs root. Run:", file=sys.stderr)
+                print(f"  {indexer.sudo_command(sys.argv[1:])}", file=sys.stderr)
+                return EXIT_UNAVAILABLE
+            _print({**plan.as_json(), **result})
+            return 0
+    except indexer.IndexerError as error:
+        print(f"host-hygiene: {error}", file=sys.stderr)
+        return EXIT_UNAVAILABLE
+    _print(plan.as_json())
+    return 0 if args.action == "plan" or plan.clean else 1
+
+
 def parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--config", type=Path, default=None)
@@ -358,6 +384,18 @@ def parser() -> argparse.ArgumentParser:
     config_cmd = commands.add_parser("config", parents=[common])
     config_cmd.add_argument("action", choices=["check"])
     config_cmd.set_defaults(handler=_cmd_config)
+    indexer_cmd = commands.add_parser("indexer", help="manage OS file-indexer exclusions")
+    indexer_cmd.add_argument("action", choices=["plan", "apply", "status"])
+    indexer_cmd.add_argument("-c", "--config", type=Path, default=None, help="exclusion list TOML")
+    indexer_cmd.add_argument("-p", "--profile", default=None, help="machine profile overlay")
+    indexer_cmd.add_argument("-P", "--platform", choices=indexer.PLATFORMS, default=None)
+    indexer_cmd.add_argument("-n", "--dry-run", action="store_true", help="apply: change nothing")
+    indexer_cmd.add_argument("-m", "--include-missing", action="store_true")
+    indexer_cmd.add_argument("-N", "--no-restart", action="store_true", help="skip mds restart")
+    indexer_cmd.add_argument(
+        "--plist", type=Path, default=indexer.MACOS_PLIST, help=argparse.SUPPRESS
+    )
+    indexer_cmd.set_defaults(handler=_cmd_indexer)
     return top
 
 

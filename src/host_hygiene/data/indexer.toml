@@ -1,0 +1,38 @@
+# Directories to keep out of the OS file indexer. `~` and $VARS expand per user at call time.
+# A path that does not exist on this host is skipped unless --include-missing is given.
+# Overlay a machine profile under [profile.<name>.<platform>] with `exclude` and `include`
+# (`include` removes a base entry).
+
+[macos]
+exclude = [
+  "~/projects",
+  "~/.cache",
+  "~/.npm",
+  "~/.claude",
+  "~/.codex",
+  "~/.local",
+  "~/Library/Caches",
+  "~/Library/Logs",
+  "~/Library/Application Support/Caches",
+  "~/Library/Application Support/Claude",
+  "~/Library/Application Support/Codex",
+  "~/Library/Application Support/Code",
+  "~/Library/Application Support/Google",
+  "~/Library/Application Support/Spotify",
+  "~/Library/Application Support/iTerm2",
+  "/opt/homebrew",
+]
+
+[linux]
+exclude = [
+  "~/projects",
+  "~/.cache",
+  "~/.npm",
+  "~/.claude",
+  "~/.codex",
+  "~/.local/share/Trash",
+  "~/.local/state",
+]
+
+[windows]
+exclude = []
