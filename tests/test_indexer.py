@@ -1,3 +1,4 @@
+import os
 import plistlib
 import subprocess
 
@@ -21,7 +22,7 @@ def test_given_profile_overlay_when_loading_then_include_removes_and_exclude_add
     cfg.write_text(
         '[macos]\nexclude=["/a","/b","/a"]\n[profile.x.macos]\nexclude=["/c"]\ninclude=["/b"]\n'
     )
-    assert indexer.load_paths(cfg, "macos", "x") == ["/a", "/c"]
+    assert indexer.load_paths(cfg, "macos", "x") == [os.path.normpath("/a"), os.path.normpath("/c")]
 
 
 def test_given_unknown_profile_when_loading_then_error(tmp_path):
