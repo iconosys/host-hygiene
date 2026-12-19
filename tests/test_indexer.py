@@ -80,7 +80,9 @@ def test_given_tracker_when_applying_then_gsettings_set_gets_merged_list(tmp_pat
 
     plan = indexer.make_plan("linux", [str(tmp_path)], run=run)
     indexer.apply_plan(plan, run=run)
-    assert calls[-1][1] == "set" and str(tmp_path) in calls[-1][-1] and "/old" in calls[-1][-1]
+    assert (
+        calls[-1][1] == "set" and repr(str(tmp_path)) in calls[-1][-1] and "/old" in calls[-1][-1]
+    )
 
 
 def test_given_windows_when_planning_then_unsupported():
@@ -91,7 +93,7 @@ def test_given_windows_when_planning_then_unsupported():
 def test_given_cli_status_when_not_clean_then_exit_one(tmp_path, capsys):
     plist = _plist(tmp_path, [])
     cfg = tmp_path / "c.toml"
-    cfg.write_text(f'[macos]\nexclude=["{tmp_path}"]\n')
+    cfg.write_text(f'[macos]\nexclude=["{tmp_path.as_posix()}"]\n')
     argv = ["indexer", "status", "-P", "macos", "-c", str(cfg), "--plist", str(plist)]
     assert cli.main(argv) == 1
     assert '"clean": false' in capsys.readouterr().out
