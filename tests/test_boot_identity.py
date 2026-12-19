@@ -64,3 +64,10 @@ def test_windows_unreadable_system_process_is_unknown(monkeypatch):
 
     monkeypatch.setattr(psutil, "Process", denied)
     assert owner.boot_id() is None
+
+
+def test_windows_zero_system_process_creation_is_unknown(monkeypatch):
+    # A psutil access-denied fallback can return zero for PID 4; it is not a boot identity.
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 0))
+    assert owner.boot_id() is None
